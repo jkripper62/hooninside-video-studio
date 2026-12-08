@@ -2,6 +2,8 @@ import { icon } from '/icons.js';
 import {
   LAYOUT_CATALOG,
   MOTION_PRESETS,
+  MOOD_PRESETS,
+  ART_STYLES,
   BACKDROP_OPTIONS,
   renderSceneHtml,
   escHtml,
@@ -35,9 +37,11 @@ const state = {
   analyzing: false,
   analyzeStepText: '',
 
-  // Scoped AI Edit
+  // Scoped AI Edit & Visual Generator
   aiPrompt: '',
   aiEditing: false,
+  visualHint: '',
+  visualGenerating: false,
   sceneUndoMap: {}, // sceneId -> previous scene snapshot
 
   // Audio playback
@@ -744,7 +748,105 @@ function renderLayoutSpecificFields(sc) {
     `;
   }
 
-  // Generic structured editor for cost_flow, trend_line_forecast, three_col_cards, earnings_yoy_qoq
+  if (layout === 'story_scene') {
+    return `
+      <div>
+        <label class="field-label">พาดหัวเล่าเรื่อง</label>
+        <input class="input sc-data-inp" data-path="title" value="${escHtml(d.title || '')}" />
+      </div>
+      <div>
+        <label class="field-label">คำบรรยายฉาก</label>
+        <textarea class="textarea sc-data-inp" data-path="subtitle">${escHtml(d.subtitle || '')}</textarea>
+      </div>
+      <div class="two-col">
+        <div>
+          <label class="field-label">ป้ายตัวเลขมุมขวาบน</label>
+          <input class="input sc-data-inp" data-path="highlightLabel" value="${escHtml(d.highlightLabel || '')}" placeholder="เช่น กำไรสุทธิ" />
+        </div>
+        <div>
+          <label class="field-label">ค่าตัวเลขเด่น</label>
+          <input class="input sc-data-inp tabular" data-path="highlightValue" value="${escHtml(d.highlightValue || '')}" placeholder="เช่น +18.5%" />
+        </div>
+      </div>
+    `;
+  }
+
+  if (layout === 'three_col_cards') {
+    const cards = d.cards || [];
+    return `
+      <div>
+        <label class="field-label">หัวข้อซีน</label>
+        <input class="input sc-data-inp" data-path="title" value="${escHtml(d.title || '')}" />
+      </div>
+      ${d.callout ? `
+      <div class="two-col">
+        <div>
+          <label class="field-label">ป้าย Callout มุมขวา</label>
+          <input class="input sc-data-inp" data-path="callout.label" value="${escHtml(d.callout.label || '')}" />
+        </div>
+        <div>
+          <label class="field-label">ตัวเลข Callout</label>
+          <input class="input sc-data-inp tabular" data-path="callout.value" value="${escHtml(d.callout.value || '')}" />
+        </div>
+      </div>` : ''}
+      ${cards.map((c, i) => `
+        <div style="padding:8px; border:1px solid var(--border); border-radius:8px; background:var(--bg-app); display:flex; flex-direction:column; gap:5px;">
+          <div style="font-size:11px; font-weight:700; color:var(--ink-secondary);">การ์ดที่ ${i + 1}</div>
+          <div class="two-col">
+            <input class="input sc-card3-inp" data-c-idx="${i}" data-c-key="title" value="${escHtml(c.title || '')}" placeholder="ชื่อการ์ด" />
+            <input class="input sc-card3-inp tabular" data-c-idx="${i}" data-c-key="metric" value="${escHtml(c.metric || '')}" placeholder="ตัวเลข เช่น 17 USD/bbl" />
+          </div>
+          <input class="input sc-card3-inp" data-c-idx="${i}" data-c-key="desc" value="${escHtml(c.desc || '')}" placeholder="คำอธิบาย" />
+        </div>
+      `).join('')}
+    `;
+  }
+
+  if (layout === 'earnings_yoy_qoq') {
+    const metrics = d.metrics || [];
+    return `
+      <div class="two-col">
+        <div>
+          <label class="field-label">หัวข้องบการเงิน</label>
+          <input class="input sc-data-inp" data-path="title" value="${escHtml(d.title || '')}" />
+        </div>
+        <div>
+          <label class="field-label">งวด</label>
+          <input class="input sc-data-inp" data-path="period" value="${escHtml(d.period || '')}" />
+        </div>
+      </div>
+      ${metrics.map((m, i) => `
+        <div style="padding:8px; border:1px solid var(--border); border-radius:8px; background:var(--bg-app); display:flex; flex-direction:column; gap:5px;">
+          <div class="two-col">
+            <input class="input sc-earn-inp" data-e-idx="${i}" data-e-key="label" value="${escHtml(m.label || '')}" placeholder="รายการ" />
+            <input class="input sc-earn-inp tabular" data-e-idx="${i}" data-e-key="value" value="${escHtml(m.value || '')}" placeholder="มูลค่า" />
+          </div>
+          <div class="two-col">
+            <input class="input sc-earn-inp tabular" data-e-idx="${i}" data-e-key="yoy" value="${escHtml(m.yoy || '')}" placeholder="YoY" />
+            <input class="input sc-earn-inp tabular" data-e-idx="${i}" data-e-key="qoq" value="${escHtml(m.qoq || '')}" placeholder="QoQ" />
+          </div>
+        </div>
+      `).join('')}
+    `;
+  }
+
+  if (layout === 'cost_flow') {
+    const cards = d.cards || [];
+    return `
+      <div>
+        <label class="field-label">หัวข้อซีน</label>
+        <input class="input sc-data-inp" data-path="title" value="${escHtml(d.title || '')}" />
+      </div>
+      ${cards.map((c, i) => `
+        <div class="two-col">
+          <input class="input sc-cf-inp" data-cf-idx="${i}" data-cf-key="badge" value="${escHtml(c.badge || '')}" placeholder="ชื่อการ์ด" />
+          <input class="input sc-cf-inp tabular" data-cf-idx="${i}" data-cf-key="value" value="${escHtml(c.value || '')}" placeholder="ตัวเลข" />
+        </div>
+      `).join('')}
+    `;
+  }
+
+  // Generic structured editor for trend_line_forecast
   return `
     <div>
       <label class="field-label">หัวข้อซีน</label>
@@ -755,7 +857,7 @@ function renderLayoutSpecificFields(sc) {
       <input class="input sc-data-inp" data-path="badge" value="${escHtml(d.badge || '')}" />
     </div>
     <p style="font-size:12px; color:var(--ink-secondary); margin:0;">
-      แนะนำใช้กล่อง <strong>"สั่ง AI แก้ซีนนี้"</strong> ด้านบนเพื่อปรับตัวเลขหรือตารางในซีนนี้ได้อย่างแม่นยำ
+      ใช้กล่อง <strong>"สั่ง AI แก้ซีนนี้"</strong> ด้านบนเพื่อปรับจุดกราฟหรือตารางคาดการณ์ได้ทันที
     </p>
   `;
 }
@@ -794,7 +896,7 @@ function renderInspectorHtml() {
     <!-- LAYOUT SWITCHER -->
     <section class="insp-section">
       <div class="insp-title">
-        <div class="insp-title-left">${icon('grid', 15)} <span>รูปแบบซีน (10 Layouts)</span></div>
+        <div class="insp-title-left">${icon('grid', 15)} <span>รูปแบบซีน (11 Layouts)</span></div>
       </div>
       <div class="layout-grid">
         ${LAYOUT_CATALOG.map(l => `
@@ -805,10 +907,19 @@ function renderInspectorHtml() {
       </div>
     </section>
 
-    <!-- MOTION & TRANSITION -->
+    <!-- MOTION, MOOD & TRANSITION -->
     <section class="insp-section">
       <div class="insp-title">
-        <div class="insp-title-left">${icon('motion', 15)} <span>โมชั่น &amp; ทรานซิชัน</span></div>
+        <div class="insp-title-left">${icon('motion', 15)} <span>มูท/โทน &amp; โมชั่น (Mood &amp; Motion)</span></div>
+      </div>
+      <div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+          <label class="field-label" style="margin:0;">มูท / โทนอารมณ์ของซีนนี้</label>
+          <button id="applyMoodAllBtn" class="btn btn-sm btn-ghost" style="height:24px; font-size:11px;">ใช้โทนนี้ทั้งตอน</button>
+        </div>
+        <select id="scMoodSelect" class="select">
+          ${MOOD_PRESETS.map(m => `<option value="${escHtml(m.id)}" ${(sc.mood || 'auto') === m.id ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}
+        </select>
       </div>
       <div class="two-col">
         <div>
@@ -847,16 +958,33 @@ function renderInspectorHtml() {
       </div>
     </section>
 
-    <!-- NEWS INSERT -->
+    <!-- NEWS INSERT & AI STORY VISUAL -->
     <section class="insp-section">
       <div class="insp-title">
-        <div class="insp-title-left">${icon('image', 15)} <span>แทรกรูปข่าว (News Insert)</span></div>
+        <div class="insp-title-left">${icon('image', 15)} <span>ภาพเล่าเรื่อง / แทรกรูปข่าว</span></div>
         ${ni.url ? `<button id="clearNewsImgBtn" class="btn btn-sm btn-ghost">ลบรูป</button>` : ''}
       </div>
       ${ni.url ? `<img src="${escHtml(ni.url)}" class="ni-thumb" alt="News Insert Preview" />` : ''}
-      <label class="dropzone" style="padding:14px;" for="newsImageInput">
-        <div style="font-size:12px; font-weight:600; color:var(--accent);">
-          ${ni.url ? 'คลิกเพื่อเปลี่ยนรูปข่าวใหม่' : 'อัปโหลดหรือลากรูปข่าว (.jpg / .png) มาวาง'}
+
+      <div>
+        <label class="field-label">สไตล์ภาพเล่าเรื่อง (AI Visual Story)</label>
+        <select id="scArtStyleSelect" class="select">
+          ${ART_STYLES.map(a => `<option value="${escHtml(a.id)}" ${(sc.artStyle || 'cinematic_editorial') === a.id ? 'selected' : ''}>${escHtml(a.name)}</option>`).join('')}
+        </select>
+      </div>
+      <input id="visualHintInput" class="input" placeholder="ระบุฉากที่อยากได้ (เว้นว่างให้ AI คิดจากเนื้อหาซีน)" value="${escHtml(state.visualHint || '')}" />
+      <div style="display:grid; grid-template-columns: 1fr 1fr; gap:6px;">
+        <button id="genStoryVisualBtn" class="btn btn-sm btn-soft-orange" ${state.visualGenerating ? 'disabled' : ''}>
+          ${icon('sparkles', 13)} <span>${state.visualGenerating ? 'กำลังเจนภาพ...' : 'AI เจนภาพฉากนี้'}</span>
+        </button>
+        <button id="copyVisualPromptBtn" class="btn btn-sm" title="คัดลอก Prompt เจนภาพไปใช้ใน Midjourney / Kling / Gemini Web ฟรี">
+          ${icon('copy', 13)} <span>คัดลอก Prompt ภาพ</span>
+        </button>
+      </div>
+
+      <label class="dropzone" style="padding:12px;" for="newsImageInput">
+        <div style="font-size:12px; font-weight:600; color:var(--ink-secondary);">
+          ${ni.url ? 'คลิกเพื่ออัปโหลดรูปใหม่แทน' : 'หรืออัปโหลดรูปข่าวจริง (.jpg / .png) จากเครื่อง'}
         </div>
         <input id="newsImageInput" type="file" accept="image/*" class="hidden" />
       </label>
@@ -1617,6 +1745,74 @@ function bindInspectorEvents() {
     });
   });
 
+  document.getElementById('scMoodSelect')?.addEventListener('change', (e) => {
+    sc.mood = e.target.value;
+    scheduleAutoSave();
+    updatePreviewIframe(true);
+  });
+
+  document.getElementById('applyMoodAllBtn')?.addEventListener('click', () => {
+    const moodVal = sc.mood || 'auto';
+    state.episode.mood = moodVal;
+    (state.episode.scenes || []).forEach(s => { s.mood = moodVal; });
+    scheduleAutoSave();
+    updatePreviewIframe(true);
+    showToast('ใช้มูท/โทนนี้กับทุกซีนในตอนแล้ว');
+  });
+
+  document.getElementById('scArtStyleSelect')?.addEventListener('change', (e) => {
+    sc.artStyle = e.target.value;
+    scheduleAutoSave();
+  });
+
+  document.getElementById('visualHintInput')?.addEventListener('input', (e) => {
+    state.visualHint = e.target.value;
+  });
+
+  document.getElementById('copyVisualPromptBtn')?.addEventListener('click', async () => {
+    try {
+      const res = await api(`/api/episodes/${state.episode.id}/scenes/${sc.id}/visual-prompt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mood: sc.mood || state.episode.mood || 'auto',
+          artStyle: sc.artStyle || 'cinematic_editorial',
+          customHint: state.visualHint,
+        }),
+      });
+      await navigator.clipboard.writeText(res.prompt || '');
+      showToast('คัดลอก Prompt เจนภาพเล่าเรื่องแล้ว — นำไปวางใน Gemini / Midjourney / Kling ได้เลย');
+    } catch (err) {
+      showToast(`สร้าง Prompt ไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
+  document.getElementById('genStoryVisualBtn')?.addEventListener('click', async () => {
+    state.visualGenerating = true;
+    renderInspectorDom();
+    try {
+      const res = await api(`/api/episodes/${state.episode.id}/scenes/${sc.id}/generate-visual`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mood: sc.mood || state.episode.mood || 'auto',
+          artStyle: sc.artStyle || 'cinematic_editorial',
+          customHint: state.visualHint,
+          switchToStory: true,
+        }),
+      });
+      state.episode = res.episode;
+      state.visualGenerating = false;
+      state.visualHint = '';
+      renderApp();
+      showToast('เจนภาพเล่าเรื่องเข้าซีนเรียบร้อย');
+    } catch (err) {
+      state.visualGenerating = false;
+      renderInspectorDom();
+      showToast(err.message);
+    }
+  });
+
   document.getElementById('scMotionSelect')?.addEventListener('change', (e) => {
     sc.motionPreset = e.target.value;
     scheduleAutoSave();
@@ -1773,6 +1969,42 @@ function bindInspectorEvents() {
       const key = inp.dataset.mKey;
       if (sc.data?.metrics?.[idx]) {
         sc.data.metrics[idx][key] = e.target.value;
+        scheduleAutoSave();
+        updatePreviewIframe(false);
+      }
+    });
+  });
+
+  document.querySelectorAll('.sc-card3-inp').forEach(inp => {
+    inp.addEventListener('input', (e) => {
+      const idx = Number(inp.dataset.cIdx);
+      const key = inp.dataset.cKey;
+      if (sc.data?.cards?.[idx]) {
+        sc.data.cards[idx][key] = e.target.value;
+        scheduleAutoSave();
+        updatePreviewIframe(false);
+      }
+    });
+  });
+
+  document.querySelectorAll('.sc-earn-inp').forEach(inp => {
+    inp.addEventListener('input', (e) => {
+      const idx = Number(inp.dataset.eIdx);
+      const key = inp.dataset.eKey;
+      if (sc.data?.metrics?.[idx]) {
+        sc.data.metrics[idx][key] = e.target.value;
+        scheduleAutoSave();
+        updatePreviewIframe(false);
+      }
+    });
+  });
+
+  document.querySelectorAll('.sc-cf-inp').forEach(inp => {
+    inp.addEventListener('input', (e) => {
+      const idx = Number(inp.dataset.cfIdx);
+      const key = inp.dataset.cfKey;
+      if (sc.data?.cards?.[idx]) {
+        sc.data.cards[idx][key] = e.target.value;
         scheduleAutoSave();
         updatePreviewIframe(false);
       }

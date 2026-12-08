@@ -11,7 +11,23 @@ export const LAYOUT_CATALOG = [
   { id: 'stock_picks', name: 'หุ้นเด่นแนะนำ (สูงสุด 8 ตัว)', enName: 'Stock Picks', desc: 'การ์ดรายชื่อหุ้นเด่นเด้งทีละใบ', defaultBackdrop: 'dividend' },
   { id: 'earnings_yoy_qoq', name: 'งบการเงิน YoY / QoQ', enName: 'Earnings YoY/QoQ', desc: 'รายได้ กำไร อัตรากำไร รายไตรมาส', defaultBackdrop: 'skyline' },
   { id: 'news_insert', name: 'ซีนรูปข่าว (News Insert)', enName: 'News Insert', desc: 'วางรูปข่าวประกอบคู่สรุปประเด็น', defaultBackdrop: 'skyline' },
+  { id: 'story_scene', name: 'ฉากเล่าเรื่อง (Visual Story)', enName: 'Visual Story', desc: 'ภาพเล่าเรื่องเต็มจอ + โมชั่นกล้อง + แคปชั่นเด่น', defaultBackdrop: 'skyline' },
   { id: 'closing_channels', name: 'ปิดรายการ & ช่องทางติดตาม', enName: 'Closing Channels', desc: 'เว็บไซต์ เวลาออกอากาศ และสปอนเซอร์', defaultBackdrop: 'skyline' },
+];
+
+export const MOOD_PRESETS = [
+  { id: 'auto', name: 'ตามเทมเพลตรายการ', desc: 'ใช้โทนสีหลักของเทมเพลตที่เลือก', speedMul: 1.0 },
+  { id: 'urgent_risk', name: 'ข่าวด่วน / ปัจจัยเสี่ยง (Urgent)', desc: 'โทนแดงเข้ม-อำพัน จังหวะไว มีคลื่นเตือนภัย', primary: '#EF4444', secondary: '#F59E0B', bgBase: '#16090C', bgGlow: '#3B1117', backdrop: 'macro_risk', speedMul: 1.25 },
+  { id: 'bullish_growth', name: 'ขาขึ้น / งบโตเด่น (Bullish)', desc: 'โทนเขียวมรกต-ทอง แสงพุ่งขึ้น สดใสมีพลัง', primary: '#10B981', secondary: '#FBBF24', bgBase: '#071712', bgGlow: '#103629', backdrop: 'dividend', speedMul: 1.08 },
+  { id: 'executive_deep', name: 'วิเคราะห์เจาะลึก (Executive)', desc: 'โทนน้ำเงินเข้ม-ฟ้า สุขุมระดับบทวิเคราะห์', primary: '#38BDF8', secondary: '#A78BFA', bgBase: '#081224', bgGlow: '#132B4F', backdrop: 'skyline', speedMul: 0.92 },
+  { id: 'warm_story', name: 'เล่าเรื่อง / สารคดี (Warm Story)', desc: 'โทนอุ่น-ทองแดง นุ่มนวลชวนติดตาม', primary: '#F59E0B', secondary: '#FB7185', bgBase: '#18110D', bgGlow: '#362318', backdrop: 'commodities', speedMul: 0.85 },
+];
+
+export const ART_STYLES = [
+  { id: 'cinematic_editorial', name: 'Cinematic Editorial (สารคดีข่าว)', promptHint: 'cinematic documentary photography, dramatic rim lighting, shallow depth of field, high-end financial magazine aesthetic' },
+  { id: 'isometric_3d', name: '3D Isometric Minimal (โมเดล 3D)', promptHint: 'clean 3D isometric miniature diorama render, octane render, soft studio lighting, sleek modern financial broadcast style' },
+  { id: 'flat_vector', name: 'Modern Vector (แอนิเมชันสไตล์ Vox)', promptHint: 'clean editorial flat vector illustration, bold geometric shapes, textured gradients, Vox and Kurzgesagt explainer style' },
+  { id: 'magazine_art', name: 'Magazine Painting (ภาพวาดนิตยสาร)', promptHint: 'sophisticated digital editorial painting, Economist and Bloomberg Businessweek cover art style, atmospheric lighting' },
 ];
 
 export const MOTION_PRESETS = [
@@ -608,6 +624,40 @@ function renderLayoutBody(scene, data, episode, { newsImageSrc, sponsorLogos }) 
       </div>`;
   }
 
+  if (layout === 'story_scene') {
+    const ni = scene.newsInsert || {};
+    const hasImg = Boolean(newsImageSrc);
+    const ht = tone(d.highlightTone || 'gold');
+    return `
+      <div style="position:relative; width:100%; height:100%; border-radius:24px; overflow:hidden; border:1px solid rgba(255,255,255,0.16); background:#0B1220; box-shadow:0 24px 60px rgba(0,0,0,0.5);">
+        ${hasImg
+          ? `<img data-anim="news-photo" data-delay="0.02" src="${escHtml(newsImageSrc)}" alt="Story Visual" style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover;"/>`
+          : `<div style="position:absolute; inset:0; background:radial-gradient(circle at 68% 35%, rgba(255,255,255,0.12), transparent 55%), linear-gradient(135deg, rgba(15,23,42,0.85), rgba(7,10,18,0.95)); display:flex; align-items:center; justify-content:center;">
+               <div style="text-align:center; opacity:0.65;">
+                 ${broadcastIcon('sparkles', '#FBBF24', 64)}
+                 <div style="font-family:'Prompt',sans-serif; font-size:26px; font-weight:700; color:#FDE68A; margin-top:12px;">กด "เจนภาพเล่าเรื่อง" หรืออัปโหลดภาพในแผงด้านขวา</div>
+               </div>
+             </div>`}
+        <!-- Cinematic bottom-left narrative gradient scrim -->
+        <div style="position:absolute; inset:0; background:linear-gradient(180deg, rgba(6,10,18,0.12) 0%, rgba(6,10,18,0.35) 45%, rgba(6,10,18,0.92) 100%);"></div>
+
+        ${d.highlightValue ? `
+          <div data-anim="card-stagger" data-index="0" data-delay="0.22" style="position:absolute; top:36px; right:36px; background:rgba(10,15,26,0.84); border:1px solid ${ht.border}; border-radius:20px; padding:22px 32px; text-align:right; backdrop-filter:blur(12px);">
+            <div style="font-size:20px; color:#CBD5E1; font-weight:600;">${escHtml(d.highlightLabel || 'ประเด็นสำคัญ')}</div>
+            <div style="font-family:'Prompt',sans-serif; font-size:66px; font-weight:800; color:${ht.text}; line-height:1.05; margin-top:4px;" ${countAttr(d.highlightValue, 0.28)}>${escHtml(d.highlightValue)}</div>
+          </div>
+        ` : ''}
+
+        <div style="position:absolute; left:48px; right:48px; bottom:42px; display:flex; flex-direction:column; gap:14px; max-width:1320px;">
+          ${d.badge ? `<div data-anim="fade-up" data-delay="0.08" class="badge badge-amber">${escHtml(d.badge)}</div>` : ''}
+          <div data-anim="fade-up" data-delay="0.16" class="h1" style="font-size:60px; text-shadow:0 4px 20px rgba(0,0,0,0.65);">${escHtml(d.title || 'เล่าเรื่องราวตามประเด็นข่าว')}</div>
+          ${d.subtitle ? `<p data-anim="fade-up" data-delay="0.26" style="font-size:28px; color:#E2E8F0; line-height:1.45; max-width:1180px; text-shadow:0 2px 12px rgba(0,0,0,0.7);">${escHtml(d.subtitle)}</p>` : ''}
+        </div>
+
+        ${ni.credit ? `<div style="position:absolute; right:28px; bottom:24px; background:rgba(10,15,26,0.78); color:#CBD5E1; padding:6px 14px; border-radius:8px; font-size:17px; border:1px solid rgba(255,255,255,0.14);">ภาพ: ${escHtml(ni.credit)}</div>` : ''}
+      </div>`;
+  }
+
   // closing_channels
   const scheduleItems = Array.isArray(d.scheduleItems) ? d.scheduleItems : [
     { icon: 'calendar', label: 'พบกันทุกวัน', value: 'จันทร์ – ศุกร์' },
@@ -649,10 +699,15 @@ export function renderSceneHtml(scene, episode, options = {}) {
   const tpl = template || {};
   const theme = tpl.theme || {};
   const lc = tpl.layoutConfig || {};
-  const primary = theme.primary || '#FF7A00';
-  const secondary = theme.secondary || '#FBBF24';
-  const bgBase = theme.bgBase || '#090C12';
-  const bgGlow = theme.bgGlow || '#1C1722';
+
+  // Mood/Tone override (scene.mood takes precedence over episode.mood; 'auto' keeps template theme)
+  const activeMoodId = (scene.mood && scene.mood !== 'auto') ? scene.mood : (episode?.mood || 'auto');
+  const moodObj = MOOD_PRESETS.find(m => m.id === activeMoodId) || MOOD_PRESETS[0];
+
+  const primary = moodObj.primary || theme.primary || '#FF7A00';
+  const secondary = moodObj.secondary || theme.secondary || '#FBBF24';
+  const bgBase = moodObj.bgBase || theme.bgBase || '#090C12';
+  const bgGlow = moodObj.bgGlow || theme.bgGlow || '#1C1722';
   const brandBadge = tpl.brandBadge || 'หุ้นร้อน';
   const brandSub = tpl.brandSub || 'INSIDE';
   const website = tpl.website || 'hooninside.com';
@@ -670,10 +725,10 @@ export function renderSceneHtml(scene, episode, options = {}) {
 
   const presetId = scene.motionPreset || 'broadcast_motion';
   const presetObj = MOTION_PRESETS.find(m => m.id === presetId) || MOTION_PRESETS[0];
-  const speed = renderMode === 'fast' ? 0 : presetObj.speed;
+  const speed = renderMode === 'fast' ? 0 : +(presetObj.speed * (moodObj.speedMul || 1)).toFixed(2);
   const sponsorKey = scene.sponsor || 'NER';
   const layoutMeta = LAYOUT_CATALOG.find(l => l.id === scene.layout) || LAYOUT_CATALOG[0];
-  const backdropId = scene.backdrop || layoutMeta.defaultBackdrop || 'skyline';
+  const backdropId = scene.backdrop || moodObj.backdrop || layoutMeta.defaultBackdrop || 'skyline';
 
   // Build effective sponsor logo lookup (supports both legacy string keys & template.sponsors objects)
   const resolvedLogos = { ...sponsorLogos };

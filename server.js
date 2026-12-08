@@ -29,6 +29,8 @@ import {
   parseAndNormalizeEpisodeJson,
   buildScopedEditPrompt,
   parseAndNormalizeScopedEditJson,
+  buildStoryVisualPrompt,
+  generateSceneIllustration,
 } from './lib/gemini-agent.js';
 import { renderEpisodeMp4, getRenderStatus } from './lib/renderer.js';
 
@@ -481,6 +483,62 @@ app.post('/api/episodes/:id/scenes/:sceneId/import-json', (req, res) => {
     res.json({ episode: saved, summary: editResult.summary });
   } catch (err) {
     res.status(400).json({ error: err.message || 'นำเข้า JSON ซีนนี้ไม่สำเร็จ' });
+  }
+});
+
+app.post('/api/episodes/:id/scenes/:sceneId/visual-prompt', (req, res) => {
+  const ep = loadEpisode(req.params.id);
+  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const sc = (ep.scenes || []).find(s => s.id === req.params.sceneId);
+  if (!sc) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
+
+  const prompt = buildStoryVisualPrompt({
+    scene: sc,
+    moodId: req.body?.mood || sc.mood || ep.mood || 'auto',
+    artStyleId: req.body?.artStyle || sc.artStyle || 'cinematic_editorial',
+    customHint: String(req.body?.customHint || '').trim(),
+  });
+  res.json({ prompt });
+});
+
+app.post('/api/episodes/:id/scenes/:sceneId/generate-visual', async (req, res) => {
+  try {
+    const ep = loadEpisode(req.params.id);
+    if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+    const sceneIdx = (ep.scenes || []).findIndex(s => s.id === req.params.sceneId);
+    if (sceneIdx === -1) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
+
+    const sc = ep.scenes[sceneIdx];
+    const artStyle = req.body?.artStyle || sc.artStyle || 'cinematic_editorial';
+    const mood = req.body?.mood || sc.mood || ep.mood || 'auto';
+    const prompt = buildStoryVisualPrompt({
+      scene: sc,
+      moodId: mood,
+      artStyleId: artStyle,
+      customHint: String(req.body?.customHint || '').trim(),
+    });
+
+    const imgName = `${sc.id}_ai_${Date.now()}.png`;
+    const insertsDir = path.join(getEpisodeDir(ep.id), 'inserts');
+    fs.mkdirSync(insertsDir, { recursive: true });
+    const outPath = path.join(insertsDir, imgName);
+
+    const genMeta = await generateSceneIllustration({ prompt, outputPath: outPath });
+
+    sc.artStyle = artStyle;
+    sc.newsInsert = {
+      url: `/media/${ep.id}/inserts/${imgName}`,
+      mode: sc.newsInsert?.mode || 'split',
+      credit: sc.newsInsert?.credit || 'AI Visual Story',
+      kenBurns: true,
+    };
+    if (req.body?.switchToStory !== false) {
+      sc.layout = 'story_scene';
+    }
+    const saved = saveEpisode(ep);
+    res.json({ episode: saved, prompt, meta: genMeta });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
