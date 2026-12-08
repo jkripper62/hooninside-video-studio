@@ -3113,8 +3113,21 @@ function renderAiLabView() {
             </div>
 
             <div>
-              <label class="field-label" for="labVidPromptInput">คำสั่งการเคลื่อนไหวของวิดีโอ (Motion Prompt)</label>
-              <textarea id="labVidPromptInput" class="textarea" rows="3" placeholder="เช่น Slow cinematic camera push in, gentle atmospheric wind and light rays moving naturally, smooth 24fps motion...">${escHtml(lab.vidPrompt)}</textarea>
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
+                <label class="field-label" for="labVidPromptInput" style="margin:0;">คำสั่งการเคลื่อนไหวของวิดีโอ (Motion Prompt)</label>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  ${(() => {
+                    const maxC = curVidModel?.id?.startsWith('kling-v3') ? 2450 : (curVidModel?.id === 'runway-gen4-turbo' ? 980 : 1950);
+                    const len = (lab.vidPrompt || '').length;
+                    const over = len > maxC;
+                    return `
+                      <span id="labVidCharCount" style="font-size:11px; font-weight:600; color:${over ? '#dc2626' : 'var(--ink-muted)'};">${len.toLocaleString()} / ${maxC.toLocaleString()} ตัวอักษร</span>
+                      ${over ? `<button type="button" id="labCondenseVidPromptBtn" class="btn btn-sm btn-soft-orange" style="padding:2px 8px; font-size:11px;">✨ ย่อให้พอดีโควต้า</button>` : ''}
+                    `;
+                  })()}
+                </div>
+              </div>
+              <textarea id="labVidPromptInput" class="textarea" rows="4" placeholder="เช่น Slow cinematic camera push in, gentle atmospheric wind and light rays moving naturally, smooth 24fps motion...">${escHtml(lab.vidPrompt)}</textarea>
               <div class="ailab-chips">
                 <button type="button" class="chip-btn lab-vid-chip" data-text="Slow cinematic camera push in, subtle natural movement, smooth motion">กล้องซูมเข้าช้าๆ</button>
                 <button type="button" class="chip-btn lab-vid-chip" data-text="Smooth slow camera pan right, atmospheric lighting rays, cinematic B-roll">แพนกล้องขวา</button>
@@ -3256,7 +3269,39 @@ function bindAiLabEvents() {
   });
   document.getElementById('labVidDurationSelect')?.addEventListener('change', (e) => { lab.vidDuration = Number(e.target.value); });
   document.getElementById('labVidRatioSelect')?.addEventListener('change', (e) => { lab.vidAspectRatio = e.target.value; });
-  document.getElementById('labVidPromptInput')?.addEventListener('input', (e) => { lab.vidPrompt = e.target.value; });
+  document.getElementById('labVidPromptInput')?.addEventListener('input', (e) => {
+    const prevOver = (lab.vidPrompt || '').length > (lab.vidModelId?.startsWith('kling-v3') ? 2450 : (lab.vidModelId === 'runway-gen4-turbo' ? 980 : 1950));
+    lab.vidPrompt = e.target.value;
+    const maxC = lab.vidModelId?.startsWith('kling-v3') ? 2450 : (lab.vidModelId === 'runway-gen4-turbo' ? 980 : 1950);
+    const nowOver = lab.vidPrompt.length > maxC;
+    const cnt = document.getElementById('labVidCharCount');
+    if (cnt) {
+      cnt.textContent = `${lab.vidPrompt.length.toLocaleString()} / ${maxC.toLocaleString()} ตัวอักษร`;
+      cnt.style.color = nowOver ? '#dc2626' : 'var(--ink-muted)';
+    }
+    if (prevOver !== nowOver) renderApp();
+  });
+
+  document.getElementById('labCondenseVidPromptBtn')?.addEventListener('click', async () => {
+    const maxC = lab.vidModelId?.startsWith('kling-v3') ? 2450 : (lab.vidModelId === 'runway-gen4-turbo' ? 980 : 1950);
+    const btn = document.getElementById('labCondenseVidPromptBtn');
+    if (btn) { btn.disabled = true; btn.textContent = 'กำลังย่อ...'; }
+    try {
+      const res = await api('/api/ai-lab/condense-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: lab.vidPrompt, maxChars: maxC, kind: 'video' }),
+      });
+      if (res.prompt) {
+        lab.vidPrompt = res.prompt;
+        showToast(`ย่อ Prompt เหลือ ${res.prompt.length.toLocaleString()} ตัวอักษรเรียบร้อย`);
+        renderApp();
+      }
+    } catch (err) {
+      showToast(`ย่อ Prompt ไม่สำเร็จ: ${err.message}`);
+      if (btn) { btn.disabled = false; btn.textContent = '✨ ย่อให้พอดีโควต้า'; }
+    }
+  });
 
   document.querySelectorAll('.lab-vid-chip').forEach(btn => {
     btn.addEventListener('click', () => {

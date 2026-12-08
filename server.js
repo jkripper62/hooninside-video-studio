@@ -933,6 +933,40 @@ app.post('/api/ai-lab/generate-video', async (req, res) => {
   }
 });
 
+app.post('/api/ai-lab/condense-prompt', async (req, res) => {
+  try {
+    const { prompt = '', maxChars = 1900, kind = 'video' } = req.body || {};
+    const raw = String(prompt || '').trim();
+    const limit = Math.max(400, Math.min(2450, Number(maxChars || 1900)));
+    if (!raw) return res.status(400).json({ error: 'กรุณาใส่ Prompt ก่อนครับ' });
+    if (raw.length <= limit) return res.json({ prompt: raw, condensed: false });
+
+    const cfg = getActiveProviderConfig();
+    if (cfg.provider === 'gemini' && cfg.apiKey) {
+      const instruction = `Rewrite and condense the following AI ${kind} generation prompt into a single tight, vivid English prompt under ${limit - 80} characters. Preserve ALL key visual elements, subjects, camera motion, lighting, looping rules, and constraints. Output ONLY the condensed prompt text with no markdown or explanation.\n\nORIGINAL PROMPT:\n${raw}`;
+      const models = Array.from(new Set([cfg.model || 'gemini-3.8-flash', 'gemini-2.5-flash']));
+      for (const m of models) {
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: instruction }] }] }),
+        });
+        const j = await r.json().catch(() => ({}));
+        const out = j?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim();
+        if (r.ok && out) {
+          return res.json({ prompt: out.slice(0, limit).trim(), condensed: true });
+        }
+      }
+    }
+
+    // Fallback smart trim
+    const trimmed = raw.replace(/\s+/g, ' ').slice(0, limit).trim();
+    res.json({ prompt: trimmed, condensed: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/ai-lab/jobs/:jobId', (req, res) => {
   const jobId = req.params.jobId;
   const labSt = getLabJobStatus(jobId);
