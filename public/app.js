@@ -10,12 +10,24 @@ import {
 } from '/shared/scene-renderer.js';
 
 const DEFAULT_MAGNIFIC_MODELS = [
-  { id: 'kling-v3-std', name: 'Kling 3 Standard (คุ้มค่า ภาพสวย 5–10 วิ)' },
-  { id: 'kling-v3-pro', name: 'Kling 3 Pro (คุณภาพสูงสุด 1080p · 5–10 วิ)' },
-  { id: 'wan-v2-6-1080p', name: 'WAN 2.6 1080p (คลิปยาวสุด 5–15 วิ)' },
-  { id: 'wan-v2-6-720p', name: 'WAN 2.6 720p (เร็วขึ้น ประหยัดเครดิต 5–15 วิ)' },
-  { id: 'runway-gen-4-5', name: 'Runway Gen 4.5 (ภาพระดับภาพยนตร์ 5–10 วิ)' },
-  { id: 'ltx-2-fast', name: 'LTX 2.0 Fast (เจนเร็วที่สุด ประหยัดเครดิต)' },
+  { id: 'kling-v3-std', name: 'Kling 3 Standard (คุ้มค่า ภาพสวย 5–10 วิ)', durations: [5, 10], mode: 't2v_i2v' },
+  { id: 'kling-v3-pro', name: 'Kling 3 Pro (คุณภาพสูงสุด 1080p · 5–10 วิ)', durations: [5, 10], mode: 't2v_i2v' },
+  { id: 'minimax-hailuo-2-3-1080p', name: 'MiniMax Hailuo 2.3 1080p (รุ่นใหม่สุด T2V/I2V · 6 วิ)', durations: [6], mode: 't2v_i2v' },
+  { id: 'minimax-hailuo-02-1080p', name: 'MiniMax Hailuo 02 1080p (T2V/I2V · 6 วิ)', durations: [6], mode: 't2v_i2v' },
+  { id: 'minimax-live', name: 'MiniMax Live (เจนเร็ว I2V ภาพประกอบ/อนิเมชั่น · 5 วิ)', durations: [5], mode: 'i2v' },
+  { id: 'runway-gen-4-5', name: 'Runway Gen 4.5 (ภาพระดับภาพยนตร์ 5–10 วิ)', durations: [5, 8, 10], mode: 't2v_i2v' },
+  { id: 'runway-gen4-turbo', name: 'Runway Gen4 Turbo (เจนเร็ว I2V · 5–10 วิ)', durations: [5, 10], mode: 'i2v' },
+  { id: 'wan-v2-6-1080p', name: 'WAN 2.6 1080p (คลิปยาวสุด 5–15 วิ)', durations: [5, 10, 15], mode: 't2v_i2v' },
+  { id: 'wan-v2-6-720p', name: 'WAN 2.6 720p (เร็วขึ้น ประหยัดเครดิต 5–15 วิ)', durations: [5, 10, 15], mode: 't2v_i2v' },
+  { id: 'ltx-2-fast', name: 'LTX 2.0 Fast (เจนเร็วที่สุด ประหยัดเครดิต)', durations: [6, 8], mode: 't2v_i2v' },
+];
+
+const DEFAULT_MAGNIFIC_IMAGE_MODELS = [
+  { id: 'flux-2-pro', name: 'Flux 2 Pro (Image-to-Image & Text-to-Image คุณภาพสูง)', supportsI2i: true, mode: 't2i_i2i' },
+  { id: 'flux-kontext-pro', name: 'Flux Kontext Pro (แก้ภาพ/คุมสไตล์ต่อเนื่อง I2I)', supportsI2i: true, mode: 't2i_i2i' },
+  { id: 'seedream-v4-5-edit', name: 'Seedream 4.5 Edit (แก้ไขภาพตามคำสั่ง I2I)', supportsI2i: true, mode: 'i2i' },
+  { id: 'flux-2-turbo', name: 'Flux 2 Turbo (เจนภาพเร็วมาก ประหยัดเครดิต T2I)', supportsI2i: false, mode: 't2i' },
+  { id: 'mystic', name: 'Magnific Mystic (สมจริงระดับภาพถ่าย Ultra-Realistic)', supportsI2i: true, mode: 't2i_i2i' },
 ];
 
 const SPONSOR_LOGOS = {
@@ -70,6 +82,31 @@ const state = {
   renderPollTimer: null,
   saveTimer: null,
   lastRenderedSceneKey: '',
+
+  // Standalone AI Lab (Image-to-Image -> Video, independent of Studio)
+  aiLab: {
+    loaded: false,
+    items: [],
+    filter: 'all', // 'all' | 'image' | 'video'
+    // Step 1: Image-to-Image / Text-to-Image
+    imgModelId: 'flux-2-pro',
+    imgAspectRatio: '16:9',
+    imgStrength: 55,
+    imgPrompt: '',
+    imgSourceId: '',
+    imgJob: null,
+    imgPollTimer: null,
+    lastImageItem: null,
+    // Step 2: Image-to-Video / Text-to-Video
+    vidModelId: 'kling-v3-std',
+    vidDuration: 5,
+    vidAspectRatio: '16:9',
+    vidPrompt: '',
+    vidSourceId: '',
+    vidJob: null,
+    vidPollTimer: null,
+    lastVideoItem: null,
+  },
 };
 
 const appEl = document.getElementById('app');
@@ -442,6 +479,9 @@ function renderTopBar(isStarter = false) {
           <span class="pill pill-orange">16:9 Broadcast Motion</span>
         </div>
         <div class="topbar-group">
+          <button id="openAiLabBtn" class="btn btn-soft-orange" title="หน้าแยกสำหรับทำ Image-to-Image และเจนวิดีโออิสระ">
+            ${icon('sparkles', 15)} <span>AI Lab (ภาพ → วิดีโอ)</span>
+          </button>
           <button id="openTemplatesBtn" class="btn">
             ${icon('grid', 15)} <span>จัดการเทมเพลต</span>
           </button>
@@ -473,6 +513,7 @@ function renderTopBar(isStarter = false) {
           ${state.templates.map(t => `<option value="${escHtml(t.id)}" ${ep.templateId === t.id ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}
         </select>
         <button id="openTemplatesBtn" class="btn btn-sm btn-ghost" title="ปรับแก้สี ตำแหน่งสปอนเซอร์ หรือสร้างเทมเพลตใหม่">${icon('grid', 14)} <span>แก้เทมเพลต</span></button>
+        <button id="openAiLabBtn" class="btn btn-sm btn-soft-orange" title="หน้าแยกสำหรับทำ Image-to-Image และเจนวิดีโออิสระ">${icon('sparkles', 14)} <span>AI Lab</span></button>
       </div>
 
       <div class="topbar-group">
@@ -2303,12 +2344,23 @@ function bindGlobalEvents() {
     renderApp();
   });
 
+  document.getElementById('openAiLabBtn')?.addEventListener('click', async () => {
+    state.view = 'ailab';
+    renderApp();
+    await loadAiLabItems();
+  });
+
   document.getElementById('openTemplatesBtn')?.addEventListener('click', () => {
     state.selectedTemplateId = state.episode?.templateId || state.uploadTemplateId || state.templates[0]?.id || 'khao-ded-weekend';
     state.tplDraft = null;
     state.view = 'templates';
     renderApp();
   });
+
+  if (state.view === 'ailab') {
+    bindAiLabEvents();
+    return;
+  }
 
   if (state.view === 'templates') {
     bindTemplateStudioEvents();
@@ -2813,12 +2865,524 @@ function bindTemplateStudioEvents() {
   bindMediaUpload('tplOutroFile', 'outro');
 }
 
+function getAiLabImageModels() {
+  return state.settings.magnific?.imageModels?.length ? state.settings.magnific.imageModels : DEFAULT_MAGNIFIC_IMAGE_MODELS;
+}
+
+function getAiLabVideoModels() {
+  return state.settings.magnific?.models?.length ? state.settings.magnific.models : DEFAULT_MAGNIFIC_MODELS;
+}
+
+async function loadAiLabItems() {
+  try {
+    const res = await api('/api/ai-lab/items');
+    state.aiLab.items = res.items || [];
+    state.aiLab.loaded = true;
+    if (res.imageModels?.length && state.settings.magnific) state.settings.magnific.imageModels = res.imageModels;
+    if (res.videoModels?.length && state.settings.magnific) state.settings.magnific.models = res.videoModels;
+    if (state.view === 'ailab') renderApp();
+  } catch (err) {
+    showToast(`โหลดคลัง AI Lab ไม่สำเร็จ: ${err.message}`);
+  }
+}
+
+function startAiLabPoll(kind, jobId) {
+  const timerKey = kind === 'image' ? 'imgPollTimer' : 'vidPollTimer';
+  const jobKey = kind === 'image' ? 'imgJob' : 'vidJob';
+  clearInterval(state.aiLab[timerKey]);
+  state.aiLab[timerKey] = setInterval(async () => {
+    try {
+      const res = await api(`/api/ai-lab/jobs/${encodeURIComponent(jobId)}`);
+      const st = res.status || {};
+      state.aiLab[jobKey] = st;
+      if (st.state === 'done') {
+        clearInterval(state.aiLab[timerKey]);
+        state.aiLab[timerKey] = null;
+        if (st.item) {
+          if (kind === 'image') state.aiLab.lastImageItem = st.item;
+          else state.aiLab.lastVideoItem = st.item;
+        }
+        await loadAiLabItems();
+        showToast(st.stepLabel || (kind === 'image' ? 'สร้างภาพสำเร็จแล้ว' : 'เจนวิดีโอสำเร็จแล้ว'));
+      } else if (st.state === 'error') {
+        clearInterval(state.aiLab[timerKey]);
+        state.aiLab[timerKey] = null;
+        showToast(st.error || st.stepLabel || 'เกิดข้อผิดพลาดจาก Magnific API');
+        if (state.view === 'ailab') renderApp();
+      } else {
+        const badge = document.getElementById(kind === 'image' ? 'labImgStatusText' : 'labVidStatusText');
+        if (badge) badge.textContent = st.stepLabel || 'กำลังประมวลผล...';
+      }
+    } catch {
+      // retry next tick
+    }
+  }, 3000);
+}
+
+function renderAiLabView() {
+  const lab = state.aiLab;
+  const imgModels = getAiLabImageModels();
+  const vidModels = getAiLabVideoModels();
+  const curImgModel = imgModels.find(m => m.id === lab.imgModelId) || imgModels[0];
+  const curVidModel = vidModels.find(m => m.id === lab.vidModelId) || vidModels[0];
+  const vidDurations = curVidModel?.durations?.length ? curVidModel.durations : [5, 10];
+  if (!vidDurations.includes(Number(lab.vidDuration))) {
+    lab.vidDuration = vidDurations[0];
+  }
+
+  const imgSourceItem = lab.items.find(it => it.id === lab.imgSourceId && it.type === 'image') || null;
+  const vidSourceItem = lab.items.find(it => it.id === lab.vidSourceId && it.type === 'image') || null;
+  const latestImg = lab.lastImageItem || lab.items.find(it => it.type === 'image' && it.source !== 'upload') || null;
+  const latestVid = lab.lastVideoItem || lab.items.find(it => it.type === 'video') || null;
+
+  const imgBusy = lab.imgJob && ['submitting', 'polling', 'downloading'].includes(lab.imgJob.state);
+  const vidBusy = lab.vidJob && ['submitting', 'polling', 'downloading'].includes(lab.vidJob.state);
+
+  const filteredItems = lab.items.filter(it => lab.filter === 'all' ? true : it.type === lab.filter);
+
+  return `
+    <header class="topbar">
+      <div class="topbar-group">
+        <button id="labBackBtn" class="btn btn-ghost">
+          ${icon('back', 16)} <span>${state.episode ? 'กลับสตูดิโอตัดต่อ' : 'กลับหน้าแรก'}</span>
+        </button>
+        <div class="brand-mark">
+          <div class="brand-icon-box">${icon('sparkles', 17)}</div>
+          <span>AI Lab · Image-to-Image & Video</span>
+        </div>
+        <span class="pill pill-orange">โหมดอิสระ ไม่เกี่ยวกับงานตัดต่อ</span>
+      </div>
+      <div class="topbar-group">
+        <span class="pill ${state.settings.magnific?.hasKey ? 'pill-ok' : 'pill-warn'}">
+          ${icon(state.settings.magnific?.hasKey ? 'check' : 'shield_alert', 14)}
+          <span>${state.settings.magnific?.hasKey ? 'Magnific API พร้อมใช้งาน' : 'ยังไม่ได้ใส่ Magnific API Key'}</span>
+        </span>
+        <button id="openSettingsBtn" class="btn">
+          ${icon('settings', 15)} <span>ตั้งค่า API</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="ailab-wrap">
+      <div class="ailab-shell">
+        <div class="ailab-grid">
+          <!-- STEP 1: Image-to-Image / Text-to-Image -->
+          <section class="panel-card ailab-card">
+            <div class="ailab-card-head">
+              <div>
+                <div class="ailab-step-badge">STEP 1 · IMAGE-TO-IMAGE / TEXT-TO-IMAGE</div>
+                <h2 class="ailab-card-title">สร้างหรือปรับภาพด้วย Magnific AI</h2>
+              </div>
+              <label class="btn btn-sm" style="cursor:pointer;">
+                ${icon('upload_audio', 14)} <span>อัปโหลดภาพต้นทาง</span>
+                <input id="labImgUploadInput" type="file" accept="image/*" class="hidden" />
+              </label>
+            </div>
+
+            <div class="ailab-source-box">
+              ${imgSourceItem ? `
+                <img src="${escHtml(imgSourceItem.url)}" class="ailab-source-thumb" alt="ภาพต้นทาง I2I" />
+                <div style="flex:1; min-width:0;">
+                  <div style="font-size:12px; font-weight:700; color:var(--ink-primary);">ภาพต้นทางสำหรับ Image-to-Image</div>
+                  <div style="font-size:11px; color:var(--ink-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escHtml(imgSourceItem.prompt || imgSourceItem.fileName)}</div>
+                </div>
+                <button id="labClearImgSourceBtn" class="btn btn-sm btn-ghost">ล้างภาพ</button>
+              ` : `
+                <div style="font-size:12px; color:var(--ink-muted);">
+                  ยังไม่ได้เลือกภาพต้นทาง — ระบบจะทำงานแบบ <b>Text-to-Image</b> (หรือกดปุ่ม <b>อัปโหลดภาพต้นทาง</b> / เลือกจากคลังด้านล่างเพื่อทำ <b>Image-to-Image</b>)
+                </div>
+              `}
+            </div>
+
+            <div class="ailab-row">
+              <div style="flex:1;">
+                <label class="field-label" for="labImgModelSelect">โมเดลภาพ (Magnific)</label>
+                <select id="labImgModelSelect" class="select">
+                  ${imgModels.map(m => `<option value="${escHtml(m.id)}" ${lab.imgModelId === m.id ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}
+                </select>
+              </div>
+              <div style="width:130px;">
+                <label class="field-label" for="labImgRatioSelect">สัดส่วนภาพ</label>
+                <select id="labImgRatioSelect" class="select">
+                  <option value="16:9" ${lab.imgAspectRatio === '16:9' ? 'selected' : ''}>16:9 แนวนอน</option>
+                  <option value="9:16" ${lab.imgAspectRatio === '9:16' ? 'selected' : ''}>9:16 แนวตั้ง</option>
+                  <option value="1:1" ${lab.imgAspectRatio === '1:1' ? 'selected' : ''}>1:1 จัตุรัส</option>
+                </select>
+              </div>
+            </div>
+
+            ${curImgModel?.id === 'mystic' && imgSourceItem ? `
+              <div>
+                <label class="field-label" for="labImgStrengthRange">น้ำหนักการยึดโครงสร้างภาพต้นทาง: <b id="labImgStrengthVal">${lab.imgStrength}%</b></label>
+                <input id="labImgStrengthRange" type="range" min="10" max="100" value="${lab.imgStrength}" style="width:100%;" />
+              </div>
+            ` : ''}
+
+            <div>
+              <label class="field-label" for="labImgPromptInput">คำสั่งสร้าง / ปรับภาพ (Prompt ภาษาอังกฤษจะได้ผลแม่นสุด)</label>
+              <textarea id="labImgPromptInput" class="textarea" rows="3" placeholder="เช่น Transform this photo into a cinematic 3D Pixar style scene, warm golden hour lighting, ultra detailed, no text...">${escHtml(lab.imgPrompt)}</textarea>
+              <div class="ailab-chips">
+                <button type="button" class="chip-btn lab-img-chip" data-text="Cinematic editorial photography, dramatic moody lighting, ultra detailed 8k, no text">สไตล์ภาพยนตร์</button>
+                <button type="button" class="chip-btn lab-img-chip" data-text="3D Pixar animation style, soft volumetric studio lighting, rich colors, clean composition">3D Animation</button>
+                <button type="button" class="chip-btn lab-img-chip" data-text="Japanese anime key visual, Makoto Shinkai sky lighting, crisp lineart, vibrant atmosphere">สไตล์อนิเมะ</button>
+                <button type="button" class="chip-btn lab-img-chip" data-text="Keep the exact subject and composition, enhance lighting to golden hour sunset, ultra realistic">ปรับแสง Golden Hour</button>
+              </div>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:10px;">
+              <button id="labGenImgBtn" class="btn btn-primary" style="flex:1;" ${imgBusy ? 'disabled' : ''}>
+                ${icon('sparkles', 15)} <span>${imgBusy ? 'กำลังเจนภาพ...' : (imgSourceItem ? 'สร้างภาพใหม่จากภาพต้นทาง (I2I)' : 'สร้างภาพจากข้อความ (T2I)')}</span>
+              </button>
+            </div>
+
+            ${lab.imgJob && lab.imgJob.stepLabel ? `
+              <div class="ailab-status ${lab.imgJob.state === 'error' ? 'is-err' : (lab.imgJob.state === 'done' ? 'is-ok' : '')}">
+                <span id="labImgStatusText">${escHtml(lab.imgJob.stepLabel)}</span>
+              </div>
+            ` : ''}
+
+            ${latestImg ? `
+              <div class="ailab-preview-box">
+                <img src="${escHtml(latestImg.url)}" class="ailab-preview-media" alt="ผลลัพธ์ภาพล่าสุด" />
+                <div class="ailab-preview-actions">
+                  <button id="labSendLatestToVideoBtn" class="btn btn-sm btn-primary" data-id="${escHtml(latestImg.id)}">
+                    ${icon('film', 14)} <span>ส่งภาพนี้ไปเจนวิดีโอ →</span>
+                  </button>
+                  <button id="labReuseLatestI2iBtn" class="btn btn-sm" data-id="${escHtml(latestImg.id)}">
+                    <span>ใช้ปรับภาพต่อ (I2I)</span>
+                  </button>
+                  <a class="btn btn-sm" href="${escHtml(latestImg.url)}" download="${escHtml(latestImg.fileName || 'image.png')}">
+                    ${icon('download', 14)} <span>ดาวน์โหลด</span>
+                  </a>
+                </div>
+              </div>
+            ` : ''}
+          </section>
+
+          <!-- STEP 2: Image-to-Video / Text-to-Video -->
+          <section class="panel-card ailab-card">
+            <div class="ailab-card-head">
+              <div>
+                <div class="ailab-step-badge">STEP 2 · IMAGE-TO-VIDEO / TEXT-TO-VIDEO</div>
+                <h2 class="ailab-card-title">เจนวิดีโอด้วย Magnific (ครบทุกโมเดล)</h2>
+              </div>
+              <label class="btn btn-sm" style="cursor:pointer;">
+                ${icon('upload_audio', 14)} <span>อัปโหลดภาพสำหรับวิดีโอ</span>
+                <input id="labVidUploadInput" type="file" accept="image/*" class="hidden" />
+              </label>
+            </div>
+
+            <div class="ailab-source-box">
+              ${vidSourceItem ? `
+                <img src="${escHtml(vidSourceItem.url)}" class="ailab-source-thumb" alt="ภาพเฟรมแรก I2V" />
+                <div style="flex:1; min-width:0;">
+                  <div style="font-size:12px; font-weight:700; color:var(--ink-primary);">ภาพเฟรมแรก (Image-to-Video)</div>
+                  <div style="font-size:11px; color:var(--ink-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escHtml(vidSourceItem.prompt || vidSourceItem.fileName)}</div>
+                </div>
+                <button id="labClearVidSourceBtn" class="btn btn-sm btn-ghost">ล้างภาพ</button>
+              ` : `
+                <div style="font-size:12px; color:var(--ink-muted);">
+                  ${curVidModel?.mode === 'i2v'
+                    ? '<span style="color:#b45309; font-weight:600;">โมเดลนี้ต้องใช้ภาพต้นทาง (I2V เท่านั้น)</span> — กด <b>ส่งภาพนี้ไปเจนวิดีโอ →</b> จากฝั่งซ้าย หรืออัปโหลดภาพ'
+                    : 'ยังไม่ได้เลือกภาพต้นทาง — ระบบจะเจนแบบ <b>Text-to-Video</b> (หรือส่งภาพจากฝั่งซ้ายเพื่อทำ <b>Image-to-Video</b>)'}
+                </div>
+              `}
+            </div>
+
+            <div class="ailab-row">
+              <div style="flex:1;">
+                <label class="field-label" for="labVidModelSelect">โมเดลวิดีโอ (${vidModels.length} โมเดล)</label>
+                <select id="labVidModelSelect" class="select">
+                  ${vidModels.map(m => `<option value="${escHtml(m.id)}" ${lab.vidModelId === m.id ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}
+                </select>
+              </div>
+              <div style="width:96px;">
+                <label class="field-label" for="labVidDurationSelect">ความยาว</label>
+                <select id="labVidDurationSelect" class="select">
+                  ${vidDurations.map(d => `<option value="${d}" ${Number(lab.vidDuration) === Number(d) ? 'selected' : ''}>${d} วิ</option>`).join('')}
+                </select>
+              </div>
+              <div style="width:110px;">
+                <label class="field-label" for="labVidRatioSelect">สัดส่วน</label>
+                <select id="labVidRatioSelect" class="select">
+                  <option value="16:9" ${lab.vidAspectRatio === '16:9' ? 'selected' : ''}>16:9</option>
+                  <option value="9:16" ${lab.vidAspectRatio === '9:16' ? 'selected' : ''}>9:16</option>
+                  <option value="1:1" ${lab.vidAspectRatio === '1:1' ? 'selected' : ''}>1:1</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label class="field-label" for="labVidPromptInput">คำสั่งการเคลื่อนไหวของวิดีโอ (Motion Prompt)</label>
+              <textarea id="labVidPromptInput" class="textarea" rows="3" placeholder="เช่น Slow cinematic camera push in, gentle atmospheric wind and light rays moving naturally, smooth 24fps motion...">${escHtml(lab.vidPrompt)}</textarea>
+              <div class="ailab-chips">
+                <button type="button" class="chip-btn lab-vid-chip" data-text="Slow cinematic camera push in, subtle natural movement, smooth motion">กล้องซูมเข้าช้าๆ</button>
+                <button type="button" class="chip-btn lab-vid-chip" data-text="Smooth slow camera pan right, atmospheric lighting rays, cinematic B-roll">แพนกล้องขวา</button>
+                <button type="button" class="chip-btn lab-vid-chip" data-text="Gentle life-like animation with flowing light and subtle motion [Static shot]">กล้องนิ่ง ภาพขยับนุ่ม</button>
+                <button type="button" class="chip-btn lab-vid-chip" data-text="Dynamic aerial drone flyover shot, epic cinematic scale, ultra smooth">มุมโดรนบินผ่าน</button>
+              </div>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:10px;">
+              <button id="labGenVidBtn" class="btn btn-primary" style="flex:1;" ${vidBusy ? 'disabled' : ''}>
+                ${icon('film', 15)} <span>${vidBusy ? 'กำลังเจนวิดีโอ...' : (vidSourceItem ? 'เจนวิดีโอจากภาพนี้ (I2V)' : 'เจนวิดีโอจากข้อความ (T2V)')}</span>
+              </button>
+            </div>
+
+            ${lab.vidJob && lab.vidJob.stepLabel ? `
+              <div class="ailab-status ${lab.vidJob.state === 'error' ? 'is-err' : (lab.vidJob.state === 'done' ? 'is-ok' : '')}">
+                <span id="labVidStatusText">${escHtml(lab.vidJob.stepLabel)}</span>
+              </div>
+            ` : ''}
+
+            ${latestVid ? `
+              <div class="ailab-preview-box">
+                <video src="${escHtml(latestVid.url)}" class="ailab-preview-media" controls autoplay loop muted playsinline></video>
+                <div class="ailab-preview-actions">
+                  <span class="pill" style="font-size:11px;">${escHtml(latestVid.modelId)} · ${latestVid.duration || 5}s</span>
+                  <a class="btn btn-sm btn-primary" href="${escHtml(latestVid.url)}" download="${escHtml(latestVid.fileName || 'video.mp4')}">
+                    ${icon('download', 14)} <span>ดาวน์โหลด MP4</span>
+                  </a>
+                </div>
+              </div>
+            ` : ''}
+          </section>
+        </div>
+
+        <!-- GALLERY / HISTORY -->
+        <section class="panel-card" style="margin-top:18px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+            <div>
+              <div style="font-weight:700; font-size:15px;">คลังภาพและวิดีโอ AI Lab (${filteredItems.length} รายการ)</div>
+              <div style="font-size:12px; color:var(--ink-muted);">เก็บแยกใน data/ai-lab/ ไม่ปนกับตอนข่าวในสตูดิโอ</div>
+            </div>
+            <div style="display:flex; gap:6px;">
+              <button class="btn btn-sm ${lab.filter === 'all' ? 'btn-primary' : ''}" data-lab-filter="all">ทั้งหมด</button>
+              <button class="btn btn-sm ${lab.filter === 'image' ? 'btn-primary' : ''}" data-lab-filter="image">รูปภาพ</button>
+              <button class="btn btn-sm ${lab.filter === 'video' ? 'btn-primary' : ''}" data-lab-filter="video">วิดีโอ</button>
+            </div>
+          </div>
+
+          ${filteredItems.length === 0 ? `
+            <div style="padding:28px; text-align:center; color:var(--ink-muted); font-size:13px;">
+              ยังไม่มีผลงานใน AI Lab — ลองอัปโหลดภาพหรือพิมพ์ Prompt ด้านบนเพื่อเริ่มต้นได้เลยครับ
+            </div>
+          ` : `
+            <div class="ailab-gallery">
+              ${filteredItems.map(it => `
+                <div class="ailab-item-card">
+                  <div class="ailab-item-media-wrap">
+                    ${it.type === 'video'
+                      ? `<video src="${escHtml(it.url)}" class="ailab-item-media" controls muted preload="metadata" playsinline></video>`
+                      : `<img src="${escHtml(it.url)}" class="ailab-item-media" alt="${escHtml(it.prompt || '')}" loading="lazy" />`}
+                    <span class="ailab-item-badge">${it.type === 'video' ? 'MP4' : (it.source === 'upload' ? 'UPLOAD' : it.source?.toUpperCase() || 'IMG')} · ${escHtml(it.modelId || '')}</span>
+                  </div>
+                  <div class="ailab-item-body">
+                    <div class="ailab-item-prompt" title="${escHtml(it.prompt || '')}">${escHtml(it.prompt || it.fileName || '')}</div>
+                    <div class="ailab-item-actions">
+                      ${it.type === 'image' ? `
+                        <button class="btn btn-sm lab-pick-i2i" data-id="${escHtml(it.id)}">ใช้ทำ I2I</button>
+                        <button class="btn btn-sm btn-soft-orange lab-pick-i2v" data-id="${escHtml(it.id)}">ทำวิดีโอ</button>
+                      ` : ''}
+                      <a class="btn btn-sm" href="${escHtml(it.url)}" download="${escHtml(it.fileName || '')}">${icon('download', 13)}</a>
+                      <button class="btn btn-sm btn-ghost lab-del-item" data-id="${escHtml(it.id)}">${icon('trash', 13)}</button>
+                    </div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </section>
+      </div>
+    </main>
+  `;
+}
+
+function bindAiLabEvents() {
+  const lab = state.aiLab;
+  document.getElementById('labBackBtn')?.addEventListener('click', () => {
+    state.view = state.episode ? 'studio' : 'starter';
+    renderApp();
+  });
+
+  const handleImageUpload = async (file, target) => {
+    if (!file) return;
+    try {
+      const fd = new FormData();
+      fd.append('image', file);
+      const res = await api('/api/ai-lab/upload-image', { method: 'POST', body: fd });
+      if (res.item) {
+        if (target === 'i2i') lab.imgSourceId = res.item.id;
+        else lab.vidSourceId = res.item.id;
+        await loadAiLabItems();
+        showToast('อัปโหลดภาพต้นทางเรียบร้อย');
+      }
+    } catch (err) {
+      showToast(`อัปโหลดภาพไม่สำเร็จ: ${err.message}`);
+    }
+  };
+
+  document.getElementById('labImgUploadInput')?.addEventListener('change', (e) => handleImageUpload(e.target.files?.[0], 'i2i'));
+  document.getElementById('labVidUploadInput')?.addEventListener('change', (e) => handleImageUpload(e.target.files?.[0], 'i2v'));
+
+  document.getElementById('labClearImgSourceBtn')?.addEventListener('click', () => { lab.imgSourceId = ''; renderApp(); });
+  document.getElementById('labClearVidSourceBtn')?.addEventListener('click', () => { lab.vidSourceId = ''; renderApp(); });
+
+  document.getElementById('labImgModelSelect')?.addEventListener('change', (e) => { lab.imgModelId = e.target.value; renderApp(); });
+  document.getElementById('labImgRatioSelect')?.addEventListener('change', (e) => { lab.imgAspectRatio = e.target.value; });
+  document.getElementById('labImgStrengthRange')?.addEventListener('input', (e) => {
+    lab.imgStrength = Number(e.target.value);
+    const lbl = document.getElementById('labImgStrengthVal');
+    if (lbl) lbl.textContent = `${lab.imgStrength}%`;
+  });
+  document.getElementById('labImgPromptInput')?.addEventListener('input', (e) => { lab.imgPrompt = e.target.value; });
+
+  document.querySelectorAll('.lab-img-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const txt = btn.dataset.text || '';
+      lab.imgPrompt = lab.imgPrompt ? `${lab.imgPrompt}, ${txt}` : txt;
+      const ta = document.getElementById('labImgPromptInput');
+      if (ta) ta.value = lab.imgPrompt;
+    });
+  });
+
+  document.getElementById('labVidModelSelect')?.addEventListener('change', (e) => {
+    lab.vidModelId = e.target.value;
+    const meta = getAiLabVideoModels().find(m => m.id === lab.vidModelId);
+    if (meta?.durations?.length && !meta.durations.includes(Number(lab.vidDuration))) {
+      lab.vidDuration = meta.durations[0];
+    }
+    renderApp();
+  });
+  document.getElementById('labVidDurationSelect')?.addEventListener('change', (e) => { lab.vidDuration = Number(e.target.value); });
+  document.getElementById('labVidRatioSelect')?.addEventListener('change', (e) => { lab.vidAspectRatio = e.target.value; });
+  document.getElementById('labVidPromptInput')?.addEventListener('input', (e) => { lab.vidPrompt = e.target.value; });
+
+  document.querySelectorAll('.lab-vid-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const txt = btn.dataset.text || '';
+      lab.vidPrompt = lab.vidPrompt ? `${lab.vidPrompt}, ${txt}` : txt;
+      const ta = document.getElementById('labVidPromptInput');
+      if (ta) ta.value = lab.vidPrompt;
+    });
+  });
+
+  document.getElementById('labGenImgBtn')?.addEventListener('click', async () => {
+    if (!lab.imgPrompt.trim()) return showToast('กรุณาใส่ Prompt สำหรับสร้างหรือปรับภาพ');
+    lab.imgJob = { state: 'submitting', stepLabel: `กำลังส่งคำสั่งไปยัง Magnific (${lab.imgModelId})...` };
+    renderApp();
+    try {
+      const res = await api('/api/ai-lab/generate-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelId: lab.imgModelId,
+          prompt: lab.imgPrompt.trim(),
+          aspectRatio: lab.imgAspectRatio,
+          sourceImageId: lab.imgSourceId,
+          strength: lab.imgStrength,
+        }),
+      });
+      lab.imgJob = { state: 'polling', stepLabel: `กำลังเจนภาพด้วย ${res.modelId}...` };
+      renderApp();
+      startAiLabPoll('image', res.jobId);
+    } catch (err) {
+      lab.imgJob = { state: 'error', stepLabel: err.message, error: err.message };
+      showToast(err.message);
+      renderApp();
+    }
+  });
+
+  document.getElementById('labGenVidBtn')?.addEventListener('click', async () => {
+    if (!lab.vidPrompt.trim()) return showToast('กรุณาใส่ Prompt การเคลื่อนไหวสำหรับเจนวิดีโอ');
+    lab.vidJob = { state: 'submitting', stepLabel: `กำลังส่งคำสั่งเจนวิดีโอไปยัง Magnific (${lab.vidModelId})...` };
+    renderApp();
+    try {
+      const res = await api('/api/ai-lab/generate-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelId: lab.vidModelId,
+          prompt: lab.vidPrompt.trim(),
+          duration: lab.vidDuration,
+          aspectRatio: lab.vidAspectRatio,
+          sourceImageId: lab.vidSourceId,
+        }),
+      });
+      lab.vidJob = { state: 'polling', stepLabel: `กำลังเจนวิดีโอด้วย ${res.modelId}...` };
+      renderApp();
+      startAiLabPoll('video', res.jobId);
+    } catch (err) {
+      lab.vidJob = { state: 'error', stepLabel: err.message, error: err.message };
+      showToast(err.message);
+      renderApp();
+    }
+  });
+
+  document.getElementById('labSendLatestToVideoBtn')?.addEventListener('click', (e) => {
+    lab.vidSourceId = e.currentTarget.dataset.id || '';
+    showToast('ส่งภาพไปช่องเจนวิดีโอ (Step 2) แล้ว');
+    renderApp();
+  });
+
+  document.getElementById('labReuseLatestI2iBtn')?.addEventListener('click', (e) => {
+    lab.imgSourceId = e.currentTarget.dataset.id || '';
+    showToast('นำภาพมาเป็นต้นทาง I2I แล้ว');
+    renderApp();
+  });
+
+  document.querySelectorAll('[data-lab-filter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      lab.filter = btn.dataset.labFilter || 'all';
+      renderApp();
+    });
+  });
+
+  document.querySelectorAll('.lab-pick-i2i').forEach(btn => {
+    btn.addEventListener('click', () => {
+      lab.imgSourceId = btn.dataset.id || '';
+      showToast('เลือกเป็นภาพต้นทาง I2I แล้ว');
+      renderApp();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+
+  document.querySelectorAll('.lab-pick-i2v').forEach(btn => {
+    btn.addEventListener('click', () => {
+      lab.vidSourceId = btn.dataset.id || '';
+      showToast('ส่งภาพเข้าช่องเจนวิดีโอ (I2V) แล้ว');
+      renderApp();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+
+  document.querySelectorAll('.lab-del-item').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      if (!id) return;
+      try {
+        await api(`/api/ai-lab/items/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        if (lab.imgSourceId === id) lab.imgSourceId = '';
+        if (lab.vidSourceId === id) lab.vidSourceId = '';
+        if (lab.lastImageItem?.id === id) lab.lastImageItem = null;
+        if (lab.lastVideoItem?.id === id) lab.lastVideoItem = null;
+        await loadAiLabItems();
+        showToast('ลบรายการเรียบร้อย');
+      } catch (err) {
+        showToast(`ลบไม่สำเร็จ: ${err.message}`);
+      }
+    });
+  });
+}
+
 function renderApp() {
   const mainHtml = state.view === 'starter'
     ? renderStarterView()
     : state.view === 'templates'
       ? renderTemplateStudioView()
-      : renderStudioView();
+      : state.view === 'ailab'
+        ? renderAiLabView()
+        : renderStudioView();
   appEl.innerHTML = mainHtml + renderModals();
   bindGlobalEvents();
   if (state.view === 'studio') {

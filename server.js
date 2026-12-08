@@ -40,6 +40,12 @@ import {
   buildMagnificVideoPrompt,
   startMagnificVideoJob,
 } from './lib/magnific-video.js';
+import {
+  MAGNIFIC_IMAGE_MODELS,
+  getLabJobStatus,
+  setLabJobStatus,
+  startMagnificImageJob,
+} from './lib/magnific-image.js';
 
 const ROOT = process.cwd();
 const ENV_LOCAL = path.join(ROOT, '.env.local');
@@ -60,6 +66,11 @@ app.use(express.json({ limit: '15mb' }));
 // Static assets & shared WYSIWYG scene renderer
 app.use('/shared', express.static(path.join(ROOT, 'shared')));
 app.use('/template-media', express.static(path.join(ROOT, 'data', 'templates', 'uploads')));
+const AI_LAB_DIR = path.join(ROOT, 'data', 'ai-lab');
+const AI_LAB_FILES_DIR = path.join(AI_LAB_DIR, 'files');
+const AI_LAB_HISTORY_PATH = path.join(AI_LAB_DIR, 'history.json');
+fs.mkdirSync(AI_LAB_FILES_DIR, { recursive: true });
+app.use('/ai-lab-media', express.static(AI_LAB_FILES_DIR));
 app.use(express.static(path.join(ROOT, 'public')));
 
 // Serve episode audio & News Insert images safely
@@ -120,6 +131,7 @@ function buildSettingsPayload() {
       defaultModel: magCfg.defaultModel,
       baseUrl: magCfg.baseUrl,
       models: MAGNIFIC_VIDEO_MODELS,
+      imageModels: MAGNIFIC_IMAGE_MODELS,
     },
   };
 }
@@ -739,6 +751,211 @@ app.get('/api/episodes/:id/download', (req, res) => {
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'ยังไม่มีไฟล์ MP4 ที่เรนเดอร์ไว้' });
   const safeName = (ep.title || 'hooninside_video').replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
   res.download(filePath, safeName);
+});
+
+// =========================================================================
+// Standalone AI Lab (Image-to-Image -> Image-to-Video, independent of Studio)
+// =========================================================================
+function readAiLabHistory() {
+  try {
+    if (!fs.existsSync(AI_LAB_HISTORY_PATH)) return [];
+    const parsed = JSON.parse(fs.readFileSync(AI_LAB_HISTORY_PATH, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveAiLabHistory(items) {
+  fs.mkdirSync(AI_LAB_DIR, { recursive: true });
+  fs.writeFileSync(AI_LAB_HISTORY_PATH, JSON.stringify(items.slice(0, 120), null, 2), 'utf8');
+}
+
+function prependAiLabItem(item) {
+  const list = readAiLabHistory();
+  list.unshift(item);
+  saveAiLabHistory(list);
+  return item;
+}
+
+function readLabImageAsDataUri(sourceImageId) {
+  if (!sourceImageId) return '';
+  const list = readAiLabHistory();
+  const item = list.find(it => it.id === sourceImageId && it.type === 'image');
+  if (!item || !item.fileName) return '';
+  const fullPath = path.join(AI_LAB_FILES_DIR, path.basename(item.fileName));
+  if (!fs.existsSync(fullPath)) return '';
+  const ext = path.extname(fullPath).toLowerCase();
+  const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : (ext === '.webp' ? 'image/webp' : 'image/png');
+  return `data:${mime};base64,${fs.readFileSync(fullPath).toString('base64')}`;
+}
+
+app.get('/api/ai-lab/items', (req, res) => {
+  res.json({
+    items: readAiLabHistory(),
+    imageModels: MAGNIFIC_IMAGE_MODELS,
+    videoModels: MAGNIFIC_VIDEO_MODELS,
+    hasMagnificKey: getMagnificConfig().hasKey,
+  });
+});
+
+app.post('/api/ai-lab/upload-image', upload.single('image'), (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'กรุณาเลือกไฟล์รูปภาพ' });
+    const ext = (path.extname(req.file.originalname || '') || '.png').toLowerCase();
+    const id = `lab_img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const fileName = `${id}${ext}`;
+    const dest = path.join(AI_LAB_FILES_DIR, fileName);
+    fs.copyFileSync(req.file.path, dest);
+    try { fs.unlinkSync(req.file.path); } catch {}
+    const item = prependAiLabItem({
+      id,
+      type: 'image',
+      source: 'upload',
+      modelId: 'upload',
+      prompt: req.file.originalname || 'Uploaded Image',
+      fileName,
+      url: `/ai-lab-media/${fileName}`,
+      createdAt: new Date().toISOString(),
+    });
+    res.json({ item });
+  } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try { fs.unlinkSync(req.file.path); } catch {}
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai-lab/generate-image', async (req, res) => {
+  try {
+    const { modelId = 'flux-2-pro', prompt = '', aspectRatio = '16:9', sourceImageId = '', strength = 50 } = req.body || {};
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) return res.status(400).json({ error: 'กรุณาใส่คำสั่ง (Prompt) สำหรับสร้างหรือปรับภาพ' });
+
+    const inputImageDataUri = sourceImageId ? readLabImageAsDataUri(sourceImageId) : '';
+    const jobId = `lab_img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const fileName = `${jobId}.png`;
+    const destFilePath = path.join(AI_LAB_FILES_DIR, fileName);
+
+    const result = await startMagnificImageJob({
+      jobId,
+      modelId,
+      prompt: cleanPrompt,
+      aspectRatio,
+      inputImageDataUri,
+      strength,
+      destFilePath,
+      onComplete: async ({ taskId, modelId: usedModel }) => {
+        const item = prependAiLabItem({
+          id: jobId,
+          type: 'image',
+          source: inputImageDataUri ? 'i2i' : 't2i',
+          modelId: usedModel,
+          prompt: cleanPrompt,
+          aspectRatio,
+          sourceImageId: sourceImageId || null,
+          taskId,
+          fileName,
+          url: `/ai-lab-media/${fileName}`,
+          createdAt: new Date().toISOString(),
+        });
+        setLabJobStatus(jobId, { item });
+      },
+    });
+
+    res.json({ jobId, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai-lab/generate-video', async (req, res) => {
+  try {
+    const {
+      modelId = 'kling-v3-std',
+      prompt = '',
+      duration = 5,
+      aspectRatio = '16:9',
+      sourceImageId = '',
+    } = req.body || {};
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) return res.status(400).json({ error: 'กรุณาใส่คำสั่ง (Prompt) สำหรับเจนวิดีโอ' });
+
+    const startImageDataUri = sourceImageId ? readLabImageAsDataUri(sourceImageId) : '';
+    const jobId = `lab_vid_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const fileName = `${jobId}.mp4`;
+    const destFilePath = path.join(AI_LAB_FILES_DIR, fileName);
+
+    setLabJobStatus(jobId, {
+      type: 'video',
+      state: 'submitting',
+      modelId,
+      stepLabel: `กำลังส่งคำสั่งเจนวิดีโอ (${modelId})...`,
+    });
+
+    const result = await startMagnificVideoJob({
+      episodeId: 'ai-lab',
+      scene: { id: jobId },
+      modelId,
+      duration: Number(duration || 5),
+      aspectRatio,
+      prompt: cleanPrompt,
+      startImageDataUri,
+      destFilePath,
+      onComplete: async ({ taskId, modelId: usedModel }) => {
+        const item = prependAiLabItem({
+          id: jobId,
+          type: 'video',
+          source: startImageDataUri ? 'i2v' : 't2v',
+          modelId: usedModel,
+          prompt: cleanPrompt,
+          duration: Number(duration || 5),
+          aspectRatio,
+          sourceImageId: sourceImageId || null,
+          taskId,
+          fileName,
+          url: `/ai-lab-media/${fileName}`,
+          createdAt: new Date().toISOString(),
+        });
+        setLabJobStatus(jobId, { state: 'done', stepLabel: `เจนวิดีโอ ${usedModel} สำเร็จแล้ว`, item });
+      },
+    });
+
+    res.json({ jobId, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/ai-lab/jobs/:jobId', (req, res) => {
+  const jobId = req.params.jobId;
+  const labSt = getLabJobStatus(jobId);
+  if (jobId.startsWith('lab_vid_')) {
+    const vidSt = getVideoJobStatus('ai-lab', jobId);
+    const merged = {
+      ...(labSt || {}),
+      ...(vidSt && vidSt.state !== 'idle' ? vidSt : {}),
+      item: labSt?.item || null,
+    };
+    return res.json({ status: merged });
+  }
+  res.json({ status: labSt || { state: 'idle', stepLabel: '' } });
+});
+
+app.delete('/api/ai-lab/items/:itemId', (req, res) => {
+  const list = readAiLabHistory();
+  const idx = list.findIndex(it => it.id === req.params.itemId);
+  if (idx === -1) return res.status(404).json({ error: 'ไม่พบรายการนี้' });
+  const [removed] = list.splice(idx, 1);
+  saveAiLabHistory(list);
+  if (removed?.fileName) {
+    const full = path.join(AI_LAB_FILES_DIR, path.basename(removed.fileName));
+    if (fs.existsSync(full)) {
+      try { fs.unlinkSync(full); } catch {}
+    }
+  }
+  res.json({ deleted: true });
 });
 
 app.listen(PORT, () => {
