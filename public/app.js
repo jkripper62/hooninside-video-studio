@@ -9,6 +9,15 @@ import {
   escHtml,
 } from '/shared/scene-renderer.js';
 
+const DEFAULT_MAGNIFIC_MODELS = [
+  { id: 'kling-v3-std', name: 'Kling 3 Standard (คุ้มค่า ภาพสวย 5–10 วิ)' },
+  { id: 'kling-v3-pro', name: 'Kling 3 Pro (คุณภาพสูงสุด 1080p · 5–10 วิ)' },
+  { id: 'wan-v2-6-1080p', name: 'WAN 2.6 1080p (คลิปยาวสุด 5–15 วิ)' },
+  { id: 'wan-v2-6-720p', name: 'WAN 2.6 720p (เร็วขึ้น ประหยัดเครดิต 5–15 วิ)' },
+  { id: 'runway-gen-4-5', name: 'Runway Gen 4.5 (ภาพระดับภาพยนตร์ 5–10 วิ)' },
+  { id: 'ltx-2-fast', name: 'LTX 2.0 Fast (เจนเร็วที่สุด ประหยัดเครดิต)' },
+];
+
 const SPONSOR_LOGOS = {
   NER: '/assets/sponsors/logo_ner.png',
   GUNKUL: '/assets/sponsors/logo_gunkul.png',
@@ -993,7 +1002,7 @@ function renderInspectorHtml() {
         </div>
         <div style="display:grid; grid-template-columns: 1fr 76px; gap:6px;">
           <select id="magModelSelect" class="select" style="font-size:12px;">
-            ${(state.settings.magnific?.models || [{ id: 'kling-v3-std', name: 'Kling 3 Standard' }]).map(m => `<option value="${escHtml(m.id)}" ${(state.videoModelId || state.settings.magnific?.defaultModel) === m.id ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}
+            ${((state.settings.magnific?.models?.length ? state.settings.magnific.models : DEFAULT_MAGNIFIC_MODELS)).map(m => `<option value="${escHtml(m.id)}" ${(state.videoModelId || state.settings.magnific?.defaultModel || 'kling-v3-std') === m.id ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}
           </select>
           <select id="magDurSelect" class="select tabular" style="font-size:12px;">
             <option value="5" ${Number(state.videoDuration) === 5 ? 'selected' : ''}>5 วิ</option>
@@ -1482,7 +1491,7 @@ function renderModals() {
             <div>
               <label class="field-label">โมเดลวิดีโอเริ่มต้น</label>
               <select id="settingsMagnificModelSelect" class="select">
-                ${(state.settings.magnific?.models || []).map(m => `<option value="${escHtml(m.id)}" ${(state.settingsDraft.magnificModel || state.settings.magnific?.defaultModel) === m.id ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}
+                ${((state.settings.magnific?.models?.length ? state.settings.magnific.models : DEFAULT_MAGNIFIC_MODELS)).map(m => `<option value="${escHtml(m.id)}" ${(state.settingsDraft.magnificModel || state.settings.magnific?.defaultModel || 'kling-v3-std') === m.id ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}
               </select>
             </div>
           </div>
