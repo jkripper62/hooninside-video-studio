@@ -60,8 +60,52 @@ ensureDataDirs();
 const app = express();
 const PORT = Number(process.env.PORT || 4321);
 
-app.use(cors());
+const ALLOWED_ORIGINS = new Set(
+  String(process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
+);
+app.use(cors({
+  origin(origin, cb) {
+    if (!origin) return cb(null, true);
+    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return cb(null, true);
+    if (ALLOWED_ORIGINS.has(origin)) return cb(null, true);
+    return cb(Object.assign(new Error('Origin not allowed by CORS'), { statusCode: 403 }));
+  },
+}));
+
+// Optional access token guard for remote/Cloudflare deployments (set STUDIO_ACCESS_TOKEN in .env.local)
+app.use('/api', (req, res, next) => {
+  const token = (process.env.STUDIO_ACCESS_TOKEN || '').trim();
+  if (!token || req.path === '/health') return next();
+  const auth = String(req.headers.authorization || '');
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const headerToken = String(req.headers['x-studio-token'] || '').trim();
+  if (bearer === token || headerToken === token) return next();
+  return res.status(401).json({ error: 'Unauthorized: missing or invalid studio access token' });
+});
 app.use(express.json({ limit: '15mb' }));
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
+
+const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.aac', '.flac']);
+const ALLOWED_VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm']);
+
+function validateUploadExt(file, allowedExts, label) {
+  const ext = path.extname(file?.originalname || '').toLowerCase();
+  if (!ext || !allowedExts.has(ext)) {
+    if (file?.path && fs.existsSync(file.path)) {
+      try { fs.unlinkSync(file.path); } catch {}
+    }
+    const allowedList = Array.from(allowedExts).join(', ');
+    throw Object.assign(new Error(`ชนิดไฟล์${label}ไม่รองรับ (อนุญาตเฉพาะ ${allowedList})`), { statusCode: 400 });
+  }
+  return ext;
+}
 
 // Static assets & shared WYSIWYG scene renderer
 app.use('/shared', express.static(path.join(ROOT, 'shared')));
@@ -187,7 +231,7 @@ app.post('/api/templates/:id/sponsor-logo', upload.single('logo'), (req, res) =>
     if (!tpl) return res.status(404).json({ error: 'ไม่พบเทมเพลตนี้' });
     if (!req.file) return res.status(400).json({ error: 'กรุณาเลือกไฟล์โลโก้' });
 
-    const ext = (path.extname(req.file.originalname || '.png') || '.png').toLowerCase();
+    const ext = validateUploadExt(req.file, ALLOWED_IMAGE_EXTS, 'รูปภาพ');
     const sponsorName = String(req.body?.name || path.basename(req.file.originalname || 'SPONSOR', ext)).trim().slice(0, 30);
     const spId = sponsorName.toUpperCase().replace(/[^A-Z0-9ก-๙_-]/g, '').slice(0, 18) || ('SP_' + Date.now().toString(36));
     const fileName = `sp_${tpl.id}_${Date.now()}${ext}`;
@@ -203,7 +247,7 @@ app.post('/api/templates/:id/sponsor-logo', upload.single('logo'), (req, res) =>
     res.json(out);
   } catch (err) {
     if (req.file?.path && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch {} }
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -213,6 +257,7 @@ app.post('/api/templates/:id/media', upload.single('video'), (req, res) => {
     const tpl = list.find(t => t.id === req.params.id);
     if (!tpl) return res.status(404).json({ error: 'ไม่พบเทมเพลตนี้' });
     if (!req.file) return res.status(400).json({ error: 'กรุณาเลือกไฟล์วิดีโอ (.mp4)' });
+    validateUploadExt(req.file, ALLOWED_VIDEO_EXTS, 'วิดีโอ');
 
     const kind = req.body?.kind === 'outro' ? 'outro' : 'intro';
     const tplDir = path.join(ROOT, 'data', 'templates', tpl.id);
@@ -227,7 +272,7 @@ app.post('/api/templates/:id/media', upload.single('video'), (req, res) => {
     res.json(out);
   } catch (err) {
     if (req.file?.path && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch {} }
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -235,50 +280,79 @@ app.get('/api/settings', (_req, res) => {
   res.json(buildSettingsPayload());
 });
 
+function sanitizeEnvValue(val) {
+  return String(val ?? '').replace(/[\r\n]+/g, '').trim();
+}
+
+function validateHttpUrl(val, label) {
+  const clean = sanitizeEnvValue(val);
+  if (!clean) return '';
+  let parsed;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw Object.assign(new Error(`${label} ไม่ใช่ URL ที่ถูกต้อง`), { statusCode: 400 });
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw Object.assign(new Error(`${label} ต้องขึ้นต้นด้วย http:// หรือ https:// เท่านั้น`), { statusCode: 400 });
+  }
+  return clean;
+}
+
 app.post('/api/settings', (req, res) => {
-  const { provider, apiKey, model, baseUrl, magnificApiKey, magnificModel, magnificBaseUrl } = req.body || {};
-  const existing = readEnvLocalObj();
+  try {
+    const { provider, apiKey, model, baseUrl, magnificApiKey, magnificModel, magnificBaseUrl } = req.body || {};
+    const existing = readEnvLocalObj();
 
-  if (provider) {
-    const targetProvider = AI_PROVIDERS.find(p => p.id === provider) || AI_PROVIDERS.find(p => p.id === (process.env.AI_PROVIDER || 'gemini')) || AI_PROVIDERS[0];
-    existing.AI_PROVIDER = targetProvider.id;
-    process.env.AI_PROVIDER = targetProvider.id;
+    if (provider) {
+      const targetProvider = AI_PROVIDERS.find(p => p.id === provider) || AI_PROVIDERS.find(p => p.id === (process.env.AI_PROVIDER || 'gemini')) || AI_PROVIDERS[0];
+      existing.AI_PROVIDER = targetProvider.id;
+      process.env.AI_PROVIDER = targetProvider.id;
 
-    if (typeof apiKey === 'string' && apiKey.trim()) {
-      existing[targetProvider.envKey] = apiKey.trim();
-      process.env[targetProvider.envKey] = apiKey.trim();
-    }
-    if (typeof model === 'string' && model.trim()) {
-      existing.AI_MODEL = model.trim();
-      process.env.AI_MODEL = model.trim();
-      if (targetProvider.id === 'gemini') {
-        existing.GEMINI_MODEL = model.trim();
-        process.env.GEMINI_MODEL = model.trim();
+      if (typeof apiKey === 'string' && sanitizeEnvValue(apiKey)) {
+        const cleanKey = sanitizeEnvValue(apiKey);
+        existing[targetProvider.envKey] = cleanKey;
+        process.env[targetProvider.envKey] = cleanKey;
+      }
+      if (typeof model === 'string' && sanitizeEnvValue(model)) {
+        const cleanModel = sanitizeEnvValue(model);
+        existing.AI_MODEL = cleanModel;
+        process.env.AI_MODEL = cleanModel;
+        if (targetProvider.id === 'gemini') {
+          existing.GEMINI_MODEL = cleanModel;
+          process.env.GEMINI_MODEL = cleanModel;
+        }
+      }
+      if (typeof baseUrl === 'string') {
+        const cleanUrl = validateHttpUrl(baseUrl, 'AI Base URL');
+        existing.AI_BASE_URL = cleanUrl;
+        process.env.AI_BASE_URL = cleanUrl;
       }
     }
-    if (typeof baseUrl === 'string') {
-      existing.AI_BASE_URL = baseUrl.trim();
-      process.env.AI_BASE_URL = baseUrl.trim();
+
+    if (typeof magnificApiKey === 'string' && sanitizeEnvValue(magnificApiKey)) {
+      const cleanMagKey = sanitizeEnvValue(magnificApiKey);
+      existing.MAGNIFIC_API_KEY = cleanMagKey;
+      process.env.MAGNIFIC_API_KEY = cleanMagKey;
     }
-  }
+    if (typeof magnificModel === 'string' && sanitizeEnvValue(magnificModel)) {
+      const cleanMagModel = sanitizeEnvValue(magnificModel);
+      existing.MAGNIFIC_VIDEO_MODEL = cleanMagModel;
+      process.env.MAGNIFIC_VIDEO_MODEL = cleanMagModel;
+    }
+    if (typeof magnificBaseUrl === 'string' && sanitizeEnvValue(magnificBaseUrl)) {
+      const cleanMagUrl = validateHttpUrl(magnificBaseUrl, 'Magnific Base URL');
+      existing.MAGNIFIC_BASE_URL = cleanMagUrl;
+      process.env.MAGNIFIC_BASE_URL = cleanMagUrl;
+    }
 
-  if (typeof magnificApiKey === 'string' && magnificApiKey.trim()) {
-    existing.MAGNIFIC_API_KEY = magnificApiKey.trim();
-    process.env.MAGNIFIC_API_KEY = magnificApiKey.trim();
+    existing.PORT = sanitizeEnvValue(existing.PORT || String(PORT));
+    const content = Object.entries(existing).map(([k, v]) => `${sanitizeEnvValue(k)}=${sanitizeEnvValue(v)}`).join('\n') + '\n';
+    fs.writeFileSync(ENV_LOCAL, content, 'utf8');
+    res.json({ ok: true, ...buildSettingsPayload() });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
-  if (typeof magnificModel === 'string' && magnificModel.trim()) {
-    existing.MAGNIFIC_VIDEO_MODEL = magnificModel.trim();
-    process.env.MAGNIFIC_VIDEO_MODEL = magnificModel.trim();
-  }
-  if (typeof magnificBaseUrl === 'string' && magnificBaseUrl.trim()) {
-    existing.MAGNIFIC_BASE_URL = magnificBaseUrl.trim();
-    process.env.MAGNIFIC_BASE_URL = magnificBaseUrl.trim();
-  }
-
-  existing.PORT = existing.PORT || String(PORT);
-  const content = Object.entries(existing).map(([k, v]) => `${k}=${v}`).join('\n') + '\n';
-  fs.writeFileSync(ENV_LOCAL, content, 'utf8');
-  res.json({ ok: true, ...buildSettingsPayload() });
 });
 
 app.get('/api/episodes', (_req, res) => {
@@ -300,7 +374,7 @@ app.post('/api/episodes', upload.single('audio'), (req, res) => {
     if (!req.file && allowNoAudio !== 'true') {
       return res.status(400).json({ error: 'กรุณาอัปโหลดไฟล์เสียง (.m4a, .mp3, .wav)' });
     }
-    const origExt = req.file ? (path.extname(req.file.originalname || '.mp3') || '.mp3') : '';
+    const origExt = req.file ? validateUploadExt(req.file, ALLOWED_AUDIO_EXTS, 'เสียง') : '';
     const audioFileName = req.file ? `audio${origExt.toLowerCase()}` : null;
     const shell = createEpisodeShell({
       title: title || (req.file ? path.basename(req.file.originalname, origExt) : 'ตอนใหม่ - หุ้นร้อน INSIDE'),
@@ -335,19 +409,33 @@ app.post('/api/episodes', upload.single('audio'), (req, res) => {
     if (req.file?.path && fs.existsSync(req.file.path)) {
       try { fs.unlinkSync(req.file.path); } catch {}
     }
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
+function loadEpisodeOrRespond(id, res) {
+  try {
+    const ep = loadEpisode(id);
+    if (!ep) {
+      res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+      return null;
+    }
+    return ep;
+  } catch (err) {
+    res.status(400).json({ error: 'รหัส Episode ไม่ถูกต้อง' });
+    return null;
+  }
+}
+
 app.get('/api/episodes/:id', (req, res) => {
-  const ep = loadEpisode(req.params.id);
-  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const ep = loadEpisodeOrRespond(req.params.id, res);
+  if (!ep) return;
   res.json({ episode: ep });
 });
 
 app.put('/api/episodes/:id', (req, res) => {
-  const existing = loadEpisode(req.params.id);
-  if (!existing) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const existing = loadEpisodeOrRespond(req.params.id, res);
+  if (!existing) return;
   const incoming = req.body || {};
   const merged = {
     ...existing,
@@ -363,8 +451,12 @@ app.put('/api/episodes/:id', (req, res) => {
 });
 
 app.delete('/api/episodes/:id', (req, res) => {
-  deleteEpisode(req.params.id);
-  res.json({ ok: true });
+  try {
+    deleteEpisode(req.params.id);
+    res.json({ ok: true });
+  } catch {
+    res.status(400).json({ error: 'รหัส Episode ไม่ถูกต้อง' });
+  }
 });
 
 app.post('/api/episodes/:id/analyze', async (req, res) => {
@@ -442,8 +534,8 @@ app.post('/api/episodes/:id/scenes/:sceneId/ai-edit', async (req, res) => {
 
 // === Zero-API-Key AI Window Mode (Copy Prompt -> Paste JSON from any AI chat window) ===
 app.post('/api/episodes/:id/ai-window-prompt', (req, res) => {
-  const ep = loadEpisode(req.params.id);
-  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const ep = loadEpisodeOrRespond(req.params.id, res);
+  if (!ep) return;
   const templates = loadShowTemplates();
   const tpl = templates.find(t => t.id === ep.templateId) || templates[0];
   const prompt = buildAnalyzePrompt({
@@ -483,8 +575,8 @@ app.post('/api/episodes/:id/import-json', (req, res) => {
 });
 
 app.post('/api/episodes/:id/scenes/:sceneId/ai-window-prompt', (req, res) => {
-  const ep = loadEpisode(req.params.id);
-  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const ep = loadEpisodeOrRespond(req.params.id, res);
+  if (!ep) return;
   const targetScene = (ep.scenes || []).find(s => s.id === req.params.sceneId);
   if (!targetScene) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
 
@@ -529,8 +621,8 @@ app.post('/api/episodes/:id/scenes/:sceneId/import-json', (req, res) => {
 });
 
 app.post('/api/episodes/:id/scenes/:sceneId/visual-prompt', (req, res) => {
-  const ep = loadEpisode(req.params.id);
-  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const ep = loadEpisodeOrRespond(req.params.id, res);
+  if (!ep) return;
   const sc = (ep.scenes || []).find(s => s.id === req.params.sceneId);
   if (!sc) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
 
@@ -657,6 +749,7 @@ app.post('/api/episodes/:id/scenes/:sceneId/video-upload', upload.single('video'
     const idx = (ep.scenes || []).findIndex(s => s.id === req.params.sceneId);
     if (idx === -1) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
     if (!req.file) return res.status(400).json({ error: 'กรุณาเลือกไฟล์วิดีโอ (.mp4)' });
+    validateUploadExt(req.file, ALLOWED_VIDEO_EXTS, 'วิดีโอ');
 
     const vidName = `${req.params.sceneId}_up_${Date.now()}.mp4`;
     const videosDir = path.join(getEpisodeDir(ep.id), 'videos');
@@ -672,7 +765,7 @@ app.post('/api/episodes/:id/scenes/:sceneId/video-upload', upload.single('video'
     res.json({ episode: saved });
   } catch (err) {
     if (req.file?.path && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch {} }
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -684,7 +777,7 @@ app.post('/api/episodes/:id/scenes/:sceneId/image', upload.single('image'), (req
     if (sceneIdx === -1) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
     if (!req.file) return res.status(400).json({ error: 'กรุณาเลือกไฟล์รูปภาพ' });
 
-    const ext = (path.extname(req.file.originalname || '.png') || '.png').toLowerCase();
+    const ext = validateUploadExt(req.file, ALLOWED_IMAGE_EXTS, 'รูปภาพ');
     const imgName = `${req.params.sceneId}_${Date.now()}${ext}`;
     const insertsDir = path.join(getEpisodeDir(ep.id), 'inserts');
     fs.mkdirSync(insertsDir, { recursive: true });
@@ -707,13 +800,13 @@ app.post('/api/episodes/:id/scenes/:sceneId/image', upload.single('image'), (req
     if (req.file?.path && fs.existsSync(req.file.path)) {
       try { fs.unlinkSync(req.file.path); } catch {}
     }
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
 app.post('/api/episodes/:id/render', (req, res) => {
-  const ep = loadEpisode(req.params.id);
-  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const ep = loadEpisodeOrRespond(req.params.id, res);
+  if (!ep) return;
 
   // Strict Number Audit Gate
   const facts = ep.numericFacts || [];
@@ -745,8 +838,8 @@ app.get('/api/episodes/:id/render-status', (req, res) => {
 });
 
 app.get('/api/episodes/:id/download', (req, res) => {
-  const ep = loadEpisode(req.params.id);
-  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const ep = loadEpisodeOrRespond(req.params.id, res);
+  if (!ep) return;
   const filePath = path.join(getEpisodeDir(ep.id), 'output.mp4');
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'ยังไม่มีไฟล์ MP4 ที่เรนเดอร์ไว้' });
   const safeName = (ep.title || 'hooninside_video').replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
@@ -806,7 +899,7 @@ app.get('/api/ai-lab/items', (req, res) => {
 app.post('/api/ai-lab/upload-image', upload.single('image'), (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'กรุณาเลือกไฟล์รูปภาพ' });
-    const ext = (path.extname(req.file.originalname || '') || '.png').toLowerCase();
+    const ext = validateUploadExt(req.file, ALLOWED_IMAGE_EXTS, 'รูปภาพ');
     const id = `lab_img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const fileName = `${id}${ext}`;
     const dest = path.join(AI_LAB_FILES_DIR, fileName);
@@ -827,7 +920,7 @@ app.post('/api/ai-lab/upload-image', upload.single('image'), (req, res) => {
     if (req.file?.path && fs.existsSync(req.file.path)) {
       try { fs.unlinkSync(req.file.path); } catch {}
     }
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -995,6 +1088,12 @@ app.delete('/api/ai-lab/items/:itemId', (req, res) => {
     }
   }
   res.json({ deleted: true });
+});
+
+// Global JSON error handler (prevents raw HTML stack traces on malformed requests or Multer errors)
+app.use((err, _req, res, _next) => {
+  const status = err?.statusCode || (err?.name === 'MulterError' ? 400 : 500);
+  res.status(status).json({ error: err?.message || 'เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์' });
 });
 
 app.listen(PORT, () => {
