@@ -1,0 +1,361 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import cors from 'cors';
+import multer from 'multer';
+import dotenv from 'dotenv';
+
+import { getToolPaths, probeAudio, extractWaveformPeaks } from './lib/media-tools.js';
+import {
+  ensureDataDirs,
+  loadShowTemplates,
+  listEpisodes,
+  loadEpisode,
+  saveEpisode,
+  deleteEpisode,
+  createEpisodeShell,
+  createDemoEpisode,
+  getEpisodeDir,
+} from './lib/storage.js';
+import { analyzeAudioToEpisode, scopedAiEditScene, verifyFactsAgainstScript } from './lib/gemini-agent.js';
+import { renderEpisodeMp4, getRenderStatus } from './lib/renderer.js';
+
+const ROOT = process.cwd();
+const ENV_LOCAL = path.join(ROOT, '.env.local');
+if (fs.existsSync(ENV_LOCAL)) {
+  dotenv.config({ path: ENV_LOCAL });
+} else {
+  dotenv.config();
+}
+
+ensureDataDirs();
+
+const app = express();
+const PORT = Number(process.env.PORT || 4321);
+
+app.use(cors());
+app.use(express.json({ limit: '15mb' }));
+
+// Static assets & shared WYSIWYG scene renderer
+app.use('/shared', express.static(path.join(ROOT, 'shared')));
+app.use(express.static(path.join(ROOT, 'public')));
+
+// Serve episode audio & News Insert images safely
+app.use('/media/:episodeId', (req, res, next) => {
+  try {
+    const dir = getEpisodeDir(req.params.episodeId);
+    return express.static(dir)(req, res, next);
+  } catch {
+    return res.status(404).end();
+  }
+});
+
+// Temporary multer upload staging
+const uploadStage = path.join(ROOT, 'data', '_uploads');
+fs.mkdirSync(uploadStage, { recursive: true });
+const upload = multer({
+  dest: uploadStage,
+  limits: { fileSize: 200 * 1024 * 1024 },
+});
+
+function maskKey(k) {
+  if (!k || k.length < 10) return k ? '****' : '';
+  return `${k.slice(0, 6)}••••••${k.slice(-4)}`;
+}
+
+function readEnvLocalObj() {
+  const obj = {};
+  if (fs.existsSync(ENV_LOCAL)) {
+    for (const line of fs.readFileSync(ENV_LOCAL, 'utf8').split(/\r?\n/)) {
+      const idx = line.indexOf('=');
+      if (idx > 0 && !line.trim().startsWith('#')) {
+        obj[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+      }
+    }
+  }
+  return obj;
+}
+
+app.get('/api/health', (_req, res) => {
+  const tools = getToolPaths();
+  res.json({
+    ok: true,
+    ffmpegReady: Boolean(tools.ffmpeg && tools.ffprobe),
+    browserReady: Boolean(tools.browser),
+    hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+    model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+  });
+});
+
+app.get('/api/templates', (_req, res) => {
+  res.json({ templates: loadShowTemplates() });
+});
+
+app.get('/api/settings', (_req, res) => {
+  const key = process.env.GEMINI_API_KEY || '';
+  res.json({
+    hasApiKey: Boolean(key),
+    maskedKey: maskKey(key),
+    model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+  });
+});
+
+app.post('/api/settings', (req, res) => {
+  const { apiKey, model } = req.body || {};
+  const existing = readEnvLocalObj();
+  if (typeof apiKey === 'string' && apiKey.trim()) {
+    existing.GEMINI_API_KEY = apiKey.trim();
+    process.env.GEMINI_API_KEY = apiKey.trim();
+  }
+  if (typeof model === 'string' && model.trim()) {
+    existing.GEMINI_MODEL = model.trim();
+    process.env.GEMINI_MODEL = model.trim();
+  }
+  existing.PORT = existing.PORT || String(PORT);
+  const content = Object.entries(existing).map(([k, v]) => `${k}=${v}`).join('\n') + '\n';
+  fs.writeFileSync(ENV_LOCAL, content, 'utf8');
+  res.json({
+    ok: true,
+    hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+    maskedKey: maskKey(process.env.GEMINI_API_KEY || ''),
+    model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+  });
+});
+
+app.get('/api/episodes', (_req, res) => {
+  res.json({ episodes: listEpisodes() });
+});
+
+app.post('/api/episodes/demo', (_req, res) => {
+  try {
+    const ep = createDemoEpisode();
+    res.json({ episode: ep });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/episodes', upload.single('audio'), (req, res) => {
+  try {
+    const { title, templateId, sourceScript } = req.body || {};
+    if (!req.file) {
+      return res.status(400).json({ error: 'กรุณาอัปโหลดไฟล์เสียง (.m4a, .mp3, .wav)' });
+    }
+    const origExt = path.extname(req.file.originalname || '.mp3') || '.mp3';
+    const audioFileName = `audio${origExt.toLowerCase()}`;
+    const shell = createEpisodeShell({
+      title: title || path.basename(req.file.originalname, origExt) || 'ตอนใหม่ - หุ้นร้อน INSIDE',
+      templateId: templateId || 'hoon-ron-inside',
+      audioFileName,
+      sourceScript: sourceScript || '',
+    });
+
+    const epDir = getEpisodeDir(shell.id);
+    const destAudio = path.join(epDir, audioFileName);
+    fs.mkdirSync(path.join(epDir, 'inserts'), { recursive: true });
+    fs.renameSync(req.file.path, destAudio);
+
+    let duration = 60;
+    let waveform = shell.waveform;
+    try {
+      const info = probeAudio(destAudio);
+      if (info.duration > 0) duration = info.duration;
+      waveform = extractWaveformPeaks(destAudio, 160);
+    } catch {
+      // fallback duration
+    }
+
+    shell.duration = duration;
+    shell.contentEndSec = duration;
+    shell.waveform = waveform;
+    const saved = saveEpisode(shell);
+    res.json({ episode: saved });
+  } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try { fs.unlinkSync(req.file.path); } catch {}
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/episodes/:id', (req, res) => {
+  const ep = loadEpisode(req.params.id);
+  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  res.json({ episode: ep });
+});
+
+app.put('/api/episodes/:id', (req, res) => {
+  const existing = loadEpisode(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const incoming = req.body || {};
+  const merged = {
+    ...existing,
+    ...incoming,
+    id: existing.id,
+    numericFacts: verifyFactsAgainstScript(
+      incoming.numericFacts ?? existing.numericFacts,
+      incoming.sourceScript ?? existing.sourceScript
+    ),
+  };
+  const saved = saveEpisode(merged);
+  res.json({ episode: saved });
+});
+
+app.delete('/api/episodes/:id', (req, res) => {
+  deleteEpisode(req.params.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/episodes/:id/analyze', async (req, res) => {
+  try {
+    const ep = loadEpisode(req.params.id);
+    if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+    if (!ep.audioFileName) return res.status(400).json({ error: 'ไม่พบไฟล์เสียงของ Episode นี้' });
+
+    const audioPath = path.join(getEpisodeDir(ep.id), ep.audioFileName);
+    if (!fs.existsSync(audioPath)) return res.status(404).json({ error: 'ไฟล์เสียงไม่อยู่ในโฟลเดอร์งาน' });
+
+    const ext = path.extname(ep.audioFileName).toLowerCase();
+    const mimeType = ext === '.m4a' ? 'audio/mp4' : ext === '.wav' ? 'audio/wav' : 'audio/mpeg';
+    const templates = loadShowTemplates();
+    const tpl = templates.find(t => t.id === ep.templateId) || templates[0];
+
+    const result = await analyzeAudioToEpisode({
+      audioPath,
+      mimeType,
+      sourceScript: req.body?.sourceScript ?? ep.sourceScript,
+      duration: ep.duration,
+      template: tpl,
+    });
+
+    ep.title = ep.title.startsWith('ตอนใหม่') && result.title ? result.title : ep.title;
+    ep.transcript = result.transcript;
+    ep.contentStartSec = result.contentStartSec;
+    ep.contentEndSec = result.contentEndSec;
+    ep.scenes = result.scenes;
+    ep.numericFacts = result.numericFacts;
+    ep.subtitles = result.subtitles;
+
+    const saved = saveEpisode(ep);
+    res.json({ episode: saved });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'AI วิเคราะห์เสียงไม่สำเร็จ' });
+  }
+});
+
+app.post('/api/episodes/:id/scenes/:sceneId/ai-edit', async (req, res) => {
+  try {
+    const ep = loadEpisode(req.params.id);
+    if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+    const sceneIdx = (ep.scenes || []).findIndex(s => s.id === req.params.sceneId);
+    if (sceneIdx === -1) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
+
+    const instruction = String(req.body?.instruction || '').trim();
+    if (!instruction) return res.status(400).json({ error: 'กรุณาพิมพ์คำสั่งแก้ไขซีน' });
+
+    const targetScene = ep.scenes[sceneIdx];
+    const transcriptContext = (ep.subtitles || [])
+      .filter(sub => sub.end >= targetScene.start && sub.start <= targetScene.end)
+      .map(sub => sub.text)
+      .join(' ');
+
+    const editResult = await scopedAiEditScene({
+      scene: targetScene,
+      instruction,
+      transcriptContext,
+      sourceScript: ep.sourceScript,
+    });
+
+    ep.scenes[sceneIdx] = editResult.scene;
+    if (editResult.numericFacts.length > 0) {
+      const others = (ep.numericFacts || []).filter(f => f.sceneId !== targetScene.id);
+      ep.numericFacts = [...others, ...editResult.numericFacts];
+    }
+
+    const saved = saveEpisode(ep);
+    res.json({ episode: saved, summary: editResult.summary });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Scoped AI Edit ไม่สำเร็จ' });
+  }
+});
+
+app.post('/api/episodes/:id/scenes/:sceneId/image', upload.single('image'), (req, res) => {
+  try {
+    const ep = loadEpisode(req.params.id);
+    if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+    const sceneIdx = (ep.scenes || []).findIndex(s => s.id === req.params.sceneId);
+    if (sceneIdx === -1) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
+    if (!req.file) return res.status(400).json({ error: 'กรุณาเลือกไฟล์รูปภาพ' });
+
+    const ext = (path.extname(req.file.originalname || '.png') || '.png').toLowerCase();
+    const imgName = `${req.params.sceneId}_${Date.now()}${ext}`;
+    const insertsDir = path.join(getEpisodeDir(ep.id), 'inserts');
+    fs.mkdirSync(insertsDir, { recursive: true });
+    fs.renameSync(req.file.path, path.join(insertsDir, imgName));
+
+    const prevNi = ep.scenes[sceneIdx].newsInsert || {};
+    ep.scenes[sceneIdx].newsInsert = {
+      url: `/media/${ep.id}/inserts/${imgName}`,
+      mode: prevNi.mode || 'split',
+      credit: prevNi.credit || '',
+      kenBurns: prevNi.kenBurns !== undefined ? prevNi.kenBurns : true,
+    };
+    if (req.body?.switchLayout === 'true') {
+      ep.scenes[sceneIdx].layout = 'news_insert';
+    }
+
+    const saved = saveEpisode(ep);
+    res.json({ episode: saved });
+  } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try { fs.unlinkSync(req.file.path); } catch {}
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/episodes/:id/render', (req, res) => {
+  const ep = loadEpisode(req.params.id);
+  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+
+  // Strict Number Audit Gate
+  const facts = ep.numericFacts || [];
+  const unverified = facts.filter(f => !f.verified);
+  if (unverified.length > 0) {
+    return res.status(400).json({
+      error: `กรุณาตรวจและยืนยันตัวเลขให้ครบก่อนเรนเดอร์ (เหลืออีก ${unverified.length} รายการ)`,
+      code: 'NUMBER_AUDIT_REQUIRED',
+      unverifiedIds: unverified.map(f => f.id),
+      unverifiedCount: unverified.length,
+    });
+  }
+
+  const current = getRenderStatus(ep.id);
+  if (current.state === 'running') {
+    return res.json({ status: current });
+  }
+
+  const renderMode = req.body?.renderMode === 'fast' ? 'fast' : 'motion';
+  renderEpisodeMp4(ep, { renderMode }).catch((err) => {
+    console.error('Render error:', err);
+  });
+
+  res.json({ started: true, renderMode });
+});
+
+app.get('/api/episodes/:id/render-status', (req, res) => {
+  res.json({ status: getRenderStatus(req.params.id) });
+});
+
+app.get('/api/episodes/:id/download', (req, res) => {
+  const ep = loadEpisode(req.params.id);
+  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const filePath = path.join(getEpisodeDir(ep.id), 'output.mp4');
+  if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'ยังไม่มีไฟล์ MP4 ที่เรนเดอร์ไว้' });
+  const safeName = (ep.title || 'hooninside_video').replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
+  res.download(filePath, safeName);
+});
+
+app.listen(PORT, () => {
+  console.log(`Hooninside Video Studio listening on http://localhost:${PORT}`);
+});

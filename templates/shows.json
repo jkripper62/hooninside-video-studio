@@ -1,0 +1,63 @@
+[
+  {
+    "id": "hoon-ron-inside",
+    "name": "หุ้นร้อน INSIDE (16:9)",
+    "shortName": "หุ้นร้อน INSIDE",
+    "aspectRatio": "16:9",
+    "width": 1920,
+    "height": 1080,
+    "fps": 25,
+    "status": "active",
+    "brandBadge": "หุ้นร้อน",
+    "brandSub": "INSIDE",
+    "website": "hooninside.com",
+    "sponsors": ["NER", "GUNKUL", "PT"],
+    "introPath": "data/templates/hoon-ron-inside/intro.mp4",
+    "outroPath": "data/templates/hoon-ron-inside/outro.mp4",
+    "introDuration": 15.20,
+    "outroStartFromEnd": 15.04,
+    "theme": {
+      "primary": "#FF7A00",
+      "secondary": "#FBBF24",
+      "bgBase": "#090C12"
+    }
+  },
+  {
+    "id": "hoon-ron-vertical",
+    "name": "หุ้นร้อน Shorts / Reels (9:16)",
+    "shortName": "Shorts 9:16",
+    "aspectRatio": "9:16",
+    "width": 1080,
+    "height": 1920,
+    "fps": 25,
+    "status": "planned",
+    "brandBadge": "หุ้นร้อน",
+    "brandSub": "SHORTS",
+    "website": "hooninside.com",
+    "sponsors": ["NER", "GUNKUL", "PT"],
+    "theme": {
+      "primary": "#FF7A00",
+      "secondary": "#FBBF24",
+      "bgBase": "#090C12"
+    }
+  },
+  {
+    "id": "corporate-inside",
+    "name": "Corporate Inside (16:9)",
+    "shortName": "Corporate Inside",
+    "aspectRatio": "16:9",
+    "width": 1920,
+    "height": 1080,
+    "fps": 25,
+    "status": "planned",
+    "brandBadge": "CORPORATE",
+    "brandSub": "INSIDE",
+    "website": "hooninside.com",
+    "sponsors": ["NER", "GUNKUL", "PT"],
+    "theme": {
+      "primary": "#2563EB",
+      "secondary": "#60A5FA",
+      "bgBase": "#080D18"
+    }
+  }
+]

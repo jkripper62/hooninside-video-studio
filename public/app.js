@@ -1,0 +1,1740 @@
+import { icon } from '/icons.js';
+import {
+  LAYOUT_CATALOG,
+  MOTION_PRESETS,
+  BACKDROP_OPTIONS,
+  renderSceneHtml,
+  escHtml,
+} from '/shared/scene-renderer.js';
+
+const SPONSOR_LOGOS = {
+  NER: '/assets/sponsors/logo_ner.png',
+  GUNKUL: '/assets/sponsors/logo_gunkul.png',
+  PT: '/assets/sponsors/logo_pt.png',
+};
+
+const state = {
+  view: 'starter', // 'starter' | 'studio'
+  templates: [],
+  episodesList: [],
+  episode: null,
+  selectedSceneId: null,
+  leftTab: 'scenes', // 'scenes' | 'audit' | 'subtitles'
+  renderMode: 'motion', // 'motion' | 'fast'
+  settings: { hasApiKey: false, maskedKey: '', model: 'gemini-2.5-flash' },
+  health: { ffmpegReady: true, browserReady: true },
+
+  // Starter form
+  uploadFile: null,
+  uploadTitle: '',
+  uploadTemplateId: 'hoon-ron-inside',
+  uploadScript: '',
+  analyzing: false,
+  analyzeStepText: '',
+
+  // Scoped AI Edit
+  aiPrompt: '',
+  aiEditing: false,
+  sceneUndoMap: {}, // sceneId -> previous scene snapshot
+
+  // Audio playback
+  audioEl: new Audio(),
+  isPlaying: false,
+  currentTime: 0,
+  snippetTimer: null,
+
+  // Dialogs
+  showSettings: false,
+  renderJob: { open: false, state: 'idle', percent: 0, stepLabel: '' },
+  renderPollTimer: null,
+  saveTimer: null,
+  lastRenderedSceneKey: '',
+};
+
+const appEl = document.getElementById('app');
+const toastEl = document.getElementById('toast');
+let toastTimer = null;
+
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 3200);
+}
+
+function fmtSec(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const m = Math.floor(s / 60);
+  const rem = Math.floor(s % 60);
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.data = data;
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function getSelectedScene() {
+  if (!state.episode?.scenes?.length) return null;
+  return state.episode.scenes.find(s => s.id === state.selectedSceneId) || state.episode.scenes[0];
+}
+
+function getAuditSummary(ep) {
+  const facts = ep?.numericFacts || [];
+  const total = facts.length;
+  const verified = facts.filter(f => f.verified).length;
+  return { total, verified, unlocked: total === 0 || verified === total };
+}
+
+function scheduleAutoSave() {
+  if (!state.episode) return;
+  clearTimeout(state.saveTimer);
+  state.saveTimer = setTimeout(async () => {
+    try {
+      const res = await api(`/api/episodes/${state.episode.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(state.episode),
+      });
+      state.episode = res.episode;
+      updateAuditBadgeDom();
+    } catch (e) {
+      showToast(`บันทึกไม่สำเร็จ: ${e.message}`);
+    }
+  }, 450);
+}
+
+function updateAuditBadgeDom() {
+  const pill = document.getElementById('auditGatePill');
+  const renderBtn = document.getElementById('renderMainBtn');
+  if (!pill || !state.episode) return;
+  const { total, verified, unlocked } = getAuditSummary(state.episode);
+  pill.className = `pill ${unlocked ? 'pill-ok' : 'pill-warn'}`;
+  pill.innerHTML = unlocked
+    ? `${icon('shield_check', 15)} <span>ตรวจตัวเลขแล้ว ${verified}/${total}</span>`
+    : `${icon('shield_alert', 15)} <span>รอตรวจตัวเลข ${verified}/${total}</span>`;
+  if (renderBtn) {
+    renderBtn.innerHTML = unlocked
+      ? `${icon('film', 16)} <span>เรนเดอร์ MP4</span>`
+      : `${icon('lock', 16)} <span>เรนเดอร์ MP4</span>`;
+  }
+}
+
+function setupAudioListeners() {
+  const a = state.audioEl;
+  a.addEventListener('timeupdate', () => {
+    state.currentTime = a.currentTime;
+    const tc = document.getElementById('timecodeReadout');
+    if (tc && state.episode) {
+      tc.textContent = `${fmtSec(a.currentTime)} / ${fmtSec(state.episode.duration)}`;
+    }
+    const ph = document.getElementById('playheadLine');
+    if (ph && state.episode?.duration > 0) {
+      const pct = Math.min(100, Math.max(0, (a.currentTime / state.episode.duration) * 100));
+      ph.style.left = `${pct}%`;
+    }
+    // Auto-switch active scene as playhead crosses scene boundaries
+    if (state.isPlaying && state.episode?.scenes?.length) {
+      const match = state.episode.scenes.find(s => a.currentTime >= s.start && a.currentTime < s.end);
+      if (match && match.id !== state.selectedSceneId) {
+        state.selectedSceneId = match.id;
+        renderStudioOnlySceneSelection();
+      }
+      updateSubtitleOverlayLive();
+    }
+  });
+  a.addEventListener('ended', () => {
+    state.isPlaying = false;
+    updatePlayButtonDom();
+  });
+  a.addEventListener('pause', () => {
+    state.isPlaying = false;
+    updatePlayButtonDom();
+  });
+  a.addEventListener('play', () => {
+    state.isPlaying = true;
+    updatePlayButtonDom();
+  });
+}
+
+function updatePlayButtonDom() {
+  const btn = document.getElementById('playPauseBtn');
+  if (!btn) return;
+  btn.innerHTML = state.isPlaying
+    ? `${icon('pause', 16)} <span>หยุด</span>`
+    : `${icon('play', 16)} <span>เล่น</span>`;
+}
+
+function loadEpisodeIntoStudio(ep) {
+  state.episode = ep;
+  state.view = 'studio';
+  state.selectedSceneId = ep.scenes?.[0]?.id || null;
+  state.leftTab = 'scenes';
+  state.currentTime = ep.scenes?.[0]?.start || 0;
+  state.lastRenderedSceneKey = '';
+
+  if (ep.audioFileName) {
+    state.audioEl.src = `/media/${ep.id}/${ep.audioFileName}`;
+    state.audioEl.currentTime = state.currentTime;
+  } else {
+    state.audioEl.removeAttribute('src');
+  }
+  renderApp();
+}
+
+function getActiveSubtitleText(timeSec) {
+  if (!state.episode?.subtitlesEnabled) return '';
+  const sub = (state.episode.subtitles || []).find(s => timeSec >= s.start && timeSec <= s.end);
+  return sub ? sub.text : '';
+}
+
+function updatePreviewIframe(forceReplay = false) {
+  const frame = document.getElementById('previewIframe');
+  const outer = document.getElementById('previewFrameOuter');
+  if (!frame || !outer || !state.episode) return;
+
+  const scale = outer.clientWidth / 1920;
+  frame.style.transform = `scale(${scale})`;
+
+  const sc = getSelectedScene();
+  if (!sc) return;
+
+  const scIdx = state.episode.scenes.findIndex(s => s.id === sc.id);
+  const progressPct = state.episode.scenes.length > 0
+    ? Math.round(((scIdx + 1) / state.episode.scenes.length) * 100)
+    : 50;
+
+  const subText = getActiveSubtitleText(state.isPlaying ? state.currentTime : sc.start + 0.5);
+  const renderKey = JSON.stringify({
+    sc,
+    title: state.episode.title,
+    renderMode: state.renderMode,
+    subText,
+  });
+
+  if (forceReplay || renderKey !== state.lastRenderedSceneKey) {
+    state.lastRenderedSceneKey = renderKey;
+    frame.srcdoc = renderSceneHtml(sc, state.episode, {
+      autoPlay: true,
+      renderMode: state.renderMode,
+      progressPct,
+      sponsorLogos: SPONSOR_LOGOS,
+      newsImageSrc: sc.newsInsert?.url || '',
+      subtitlePreviewText: subText,
+    });
+  }
+}
+
+function updateSubtitleOverlayLive() {
+  const sc = getSelectedScene();
+  if (!sc) return;
+  const subText = getActiveSubtitleText(state.currentTime);
+  const frame = document.getElementById('previewIframe');
+  if (!frame?.contentDocument) return;
+  const box = frame.contentDocument.querySelector('.sub-preview-box');
+  if (box && subText) {
+    box.textContent = subText;
+  }
+}
+
+function renderStudioOnlySceneSelection() {
+  document.querySelectorAll('.scene-item').forEach(el => {
+    el.classList.toggle('active', el.dataset.sceneId === state.selectedSceneId);
+  });
+  document.querySelectorAll('.tl-seg').forEach(el => {
+    el.classList.toggle('active', el.dataset.sceneId === state.selectedSceneId);
+  });
+  renderInspectorDom();
+  updatePreviewIframe(true);
+}
+
+function drawWaveform() {
+  const canvas = document.getElementById('waveformCanvas');
+  if (!canvas || !state.episode) return;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const w = Math.max(300, Math.floor(rect.width));
+  const h = 48;
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+
+  const peaks = state.episode.waveform || [];
+  if (!peaks.length) return;
+  const barW = Math.max(2, (w / peaks.length) - 1.5);
+  const gap = w / peaks.length;
+
+  peaks.forEach((p, idx) => {
+    const bh = Math.max(4, p * (h - 10));
+    const x = idx * gap;
+    const y = (h - bh) / 2;
+    ctx.fillStyle = '#CBD5E1';
+    ctx.fillRect(x, y, barW, bh);
+  });
+}
+
+// ==========================================
+// RENDER STARTER VIEW
+// ==========================================
+function renderStarterView() {
+  const activeTemplates = state.templates.filter(t => t.status === 'active');
+  const plannedTemplates = state.templates.filter(t => t.status !== 'active');
+
+  return `
+    ${renderTopBar(true)}
+    <main class="starter-wrap">
+      <div class="starter-shell">
+        <div class="starter-header">
+          <div>
+            <h1 class="starter-title">สร้างวิดีโอข่าวเศรษฐกิจจากเสียงพากย์</h1>
+            <p class="starter-sub">อัปโหลดไฟล์เสียงเพื่อให้ AI แบ่งซีน ตรวจทานตัวเลข 100% แทรกรูปข่าว และเรนเดอร์ 1080p พร้อมโมชั่น</p>
+          </div>
+          <button id="openDemoBtn" class="btn btn-soft-orange btn-lg">
+            ${icon('sparkles', 17)}
+            <span>เปิดตอนตัวอย่าง (ส่องเงินเฟ้อ พ.ย. 69)</span>
+          </button>
+        </div>
+
+        <div class="starter-grid">
+          <section class="panel-card" style="display:flex; flex-direction:column; gap:14px;">
+            <div style="font-weight:700; font-size:15px;">1. ไฟล์เสียงพากย์และรูปแบบรายการ</div>
+            <label id="audioDropzone" class="dropzone" for="audioFileInput">
+              <div class="dropzone-icon">${icon('upload_audio', 22)}</div>
+              <div style="font-weight:600; color:var(--ink-primary);">
+                ${state.uploadFile ? escHtml(state.uploadFile.name) : 'คลิกหรือลากไฟล์เสียง (.m4a, .mp3, .wav) มาวาง'}
+              </div>
+              <div style="font-size:12px; color:var(--ink-muted);">
+                ${state.uploadFile ? `ขนาด ${(state.uploadFile.size / (1024 * 1024)).toFixed(2)} MB` : 'รองรับไฟล์เสียงความยาว 1–30 นาที'}
+              </div>
+              <input id="audioFileInput" type="file" accept="audio/*,.m4a,.mp3,.wav" class="hidden" />
+            </label>
+
+            <div>
+              <label class="field-label" for="starterTitleInput">ชื่อตอน (Episode Title)</label>
+              <input id="starterTitleInput" class="input" type="text" placeholder="เช่น ส่องเงินเฟ้อเดือน พ.ย. 69" value="${escHtml(state.uploadTitle)}" />
+            </div>
+
+            <div>
+              <label class="field-label" for="starterTemplateSelect">เลือกรูปแบบรายการ (Show Template)</label>
+              <select id="starterTemplateSelect" class="select">
+                ${activeTemplates.map(t => `<option value="${escHtml(t.id)}" ${state.uploadTemplateId === t.id ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}
+                ${plannedTemplates.map(t => `<option value="${escHtml(t.id)}" disabled>${escHtml(t.name)} — เฟส 2</option>`).join('')}
+              </select>
+            </div>
+          </section>
+
+          <section class="panel-card" style="display:flex; flex-direction:column; justify-content:space-between; gap:14px;">
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <div style="font-weight:700; font-size:15px;">2. สคริปต์หรือเนื้อข่าวอ้างอิง (ไม่บังคับ)</div>
+              <p style="font-size:12px; color:var(--ink-secondary); margin:0;">
+                วางเนื้อข่าวหรือสรุปตัวเลขจากกองบรรณาธิการเพื่อให้ AI เทียบเช็กความถูกต้อง 100% คู่กับไฟล์เสียง
+              </p>
+              <textarea id="starterScriptInput" class="textarea" style="min-height:152px;" placeholder="วางเนื้อข่าว สคริปต์ หรือรายการตัวเลขสำคัญที่นี่...">${escHtml(state.uploadScript)}</textarea>
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              <button id="createAnalyzeBtn" class="btn btn-primary btn-lg" ${!state.uploadFile || state.analyzing ? 'disabled' : ''}>
+                ${icon('sparkles', 17)}
+                <span>${state.analyzing ? escHtml(state.analyzeStepText || 'AI กำลังวิเคราะห์เสียง...') : 'ให้ AI สร้างโครงสร้างวิดีโอ'}</span>
+              </button>
+              ${!state.settings.hasApiKey ? `<div style="font-size:12px; color:var(--warn);">กรุณาตั้งค่า GEMINI_API_KEY ที่ปุ่ม "ตั้งค่า API" มุมขวาบนก่อนวิเคราะห์ไฟล์เสียงใหม่</div>` : ''}
+            </div>
+          </section>
+        </div>
+
+        <section class="panel-card">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
+            <div style="font-weight:700; font-size:15px;">งานล่าสุด (Recent Episodes)</div>
+            <span class="pill tabular">${state.episodesList.length} ตอน</span>
+          </div>
+          ${state.episodesList.length === 0
+            ? `<div style="font-size:13px; color:var(--ink-muted); padding:10px 0;">ยังไม่มีงานที่บันทึกไว้ กดปุ่ม "เปิดตอนตัวอย่าง" ด้านบนเพื่อทดลองใช้งานได้ทันที</div>`
+            : `<div class="recent-list">
+                ${state.episodesList.map(ep => `
+                  <div class="recent-row">
+                    <div style="min-width:0;">
+                      <div style="font-weight:600; font-size:14px;">${escHtml(ep.title)}</div>
+                      <div style="font-size:12px; color:var(--ink-muted);" class="tabular">
+                        ${ep.sceneCount} ซีน · ${fmtSec(ep.duration)} นาที · ตรวจตัวเลข ${ep.verifiedFacts}/${ep.totalFacts}
+                      </div>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:8px;">
+                      ${ep.hasOutput ? `<a class="btn btn-sm" href="/api/episodes/${escHtml(ep.id)}/download">${icon('download', 14)} <span>ดาวน์โหลด MP4</span></a>` : ''}
+                      <button class="btn btn-sm btn-primary open-ep-btn" data-ep-id="${escHtml(ep.id)}">
+                        ${icon('studio', 14)} <span>เปิดแก้ไข</span>
+                      </button>
+                      <button class="btn btn-sm btn-ghost del-ep-btn" data-ep-id="${escHtml(ep.id)}" title="ลบ">
+                        ${icon('trash', 14)}
+                      </button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>`}
+        </section>
+      </div>
+    </main>
+  `;
+}
+
+// ==========================================
+// RENDER TOP BAR
+// ==========================================
+function renderTopBar(isStarter = false) {
+  if (isStarter) {
+    return `
+      <header class="topbar">
+        <div class="topbar-group">
+          <div class="brand-mark">
+            <div class="brand-icon-box">${icon('studio', 18)}</div>
+            <span>Hooninside Video Studio</span>
+          </div>
+          <span class="pill pill-orange">16:9 Broadcast Motion</span>
+        </div>
+        <div class="topbar-group">
+          <span class="pill ${state.settings.hasApiKey ? 'pill-ok' : 'pill-warn'}">
+            ${icon(state.settings.hasApiKey ? 'check' : 'shield_alert', 14)}
+            <span>${state.settings.hasApiKey ? `Gemini พร้อม (${escHtml(state.settings.model)})` : 'ยังไม่ได้ใส่ API Key'}</span>
+          </span>
+          <button id="openSettingsBtn" class="btn">
+            ${icon('settings', 16)} <span>ตั้งค่า API</span>
+          </button>
+        </div>
+      </header>
+    `;
+  }
+
+  const ep = state.episode;
+  const { total, verified, unlocked } = getAuditSummary(ep);
+  const tpl = state.templates.find(t => t.id === ep.templateId) || state.templates[0];
+
+  return `
+    <header class="topbar">
+      <div class="topbar-group">
+        <button id="backToStarterBtn" class="btn btn-ghost">
+          ${icon('back', 16)} <span>หน้าแรก</span>
+        </button>
+        <div class="brand-icon-box">${icon('studio', 17)}</div>
+        <input id="epTitleInput" class="ep-title-input" type="text" value="${escHtml(ep.title)}" />
+        <span class="pill">${escHtml(tpl?.shortName || 'หุ้นร้อน INSIDE')} 16:9</span>
+      </div>
+
+      <div class="topbar-group">
+        <button id="auditGatePill" class="pill ${unlocked ? 'pill-ok' : 'pill-warn'}" title="คลิกเพื่อไปหน้าตรวจตัวเลข">
+          ${icon(unlocked ? 'shield_check' : 'shield_alert', 15)}
+          <span class="tabular">${unlocked ? `ตรวจตัวเลขแล้ว ${verified}/${total}` : `รอตรวจตัวเลข ${verified}/${total}`}</span>
+        </button>
+
+        <select id="renderModeSelect" class="select-inline" title="เลือกความเร็วและรูปแบบการเรนเดอร์">
+          <option value="motion" ${state.renderMode === 'motion' ? 'selected' : ''}>โมชั่นเต็มรูปแบบ (แนะนำ)</option>
+          <option value="fast" ${state.renderMode === 'fast' ? 'selected' : ''}>โหมดเร็วพิเศษ (Static)</option>
+        </select>
+
+        <button id="openSettingsBtn" class="btn">
+          ${icon('settings', 15)} <span>ตั้งค่า API</span>
+        </button>
+
+        ${ep.hasOutput ? `<a class="btn" href="/api/episodes/${escHtml(ep.id)}/download">${icon('download', 15)} <span>MP4 ล่าสุด</span></a>` : ''}
+
+        <button id="renderMainBtn" class="btn btn-primary">
+          ${icon(unlocked ? 'film' : 'lock', 16)} <span>เรนเดอร์ MP4</span>
+        </button>
+      </div>
+    </header>
+  `;
+}
+
+// ==========================================
+// LEFT RAIL (Scenes / Number Audit / Subtitles)
+// ==========================================
+function renderLeftRail() {
+  const ep = state.episode;
+  const scenes = ep.scenes || [];
+  const facts = ep.numericFacts || [];
+  const subs = ep.subtitles || [];
+  const unverifiedCount = facts.filter(f => !f.verified).length;
+
+  let body = '';
+  if (state.leftTab === 'scenes') {
+    body = `
+      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+        <span style="font-size:12px; font-weight:600; color:var(--ink-secondary);" class="tabular">ทั้งหมด ${scenes.length} ซีน</span>
+        <button id="addSceneBtn" class="btn btn-sm">${icon('plus', 14)} <span>เพิ่มซีน</span></button>
+      </div>
+      ${scenes.map((sc, idx) => {
+        const scFacts = facts.filter(f => f.sceneId === sc.id);
+        const allOk = scFacts.every(f => f.verified);
+        const layoutMeta = LAYOUT_CATALOG.find(l => l.id === sc.layout);
+        return `
+          <button class="scene-item ${sc.id === state.selectedSceneId ? 'active' : ''}" data-scene-id="${escHtml(sc.id)}">
+            <div class="scene-item-top tabular">
+              <span>ซีน ${idx + 1} · ${fmtSec(sc.start)}–${fmtSec(sc.end)}</span>
+              <span style="display:inline-flex; align-items:center; gap:5px;">
+                ${sc.newsInsert?.url ? icon('image', 13) : ''}
+                <span class="dot ${allOk ? 'dot-ok' : 'dot-warn'}" title="${allOk ? 'ตัวเลขครบแล้ว' : 'มีตัวเลขรอตรวจ'}"></span>
+              </span>
+            </div>
+            <div class="scene-item-title">${escHtml(sc.sectionTag || sc.data?.title || layoutMeta?.name || sc.layout)}</div>
+            <div style="display:flex; align-items:center; justify-content:space-between; font-size:11px; color:var(--ink-muted);">
+              <span>${escHtml(layoutMeta?.name || sc.layout)}</span>
+              <span>${escHtml(sc.sponsor || 'NER')}</span>
+            </div>
+          </button>
+        `;
+      }).join('')}
+    `;
+  } else if (state.leftTab === 'audit') {
+    body = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:4px;">
+        <span style="font-size:12px; font-weight:600; color:var(--ink-secondary);">ตรวจทานตัวเลข (${facts.length - unverifiedCount}/${facts.length})</span>
+        ${facts.length > 0 && unverifiedCount > 0 ? `<button id="verifyAllFactsBtn" class="btn btn-sm btn-ok">${icon('check', 13)} <span>ยืนยันทั้งหมด</span></button>` : ''}
+      </div>
+      ${facts.length === 0
+        ? `<div class="panel-card" style="font-size:13px; color:var(--ink-secondary);">ไม่พบตัวเลขในตอนนี้ สามารถกดเรนเดอร์ MP4 ได้ทันที</div>`
+        : facts.map(f => `
+          <div class="audit-item ${f.verified ? 'verified' : ''}">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+              <span style="font-size:12px; font-weight:600; color:var(--ink-secondary);">${escHtml(f.label)}</span>
+              <span class="pill ${f.scriptMatch === 'exact' ? 'pill-ok' : f.scriptMatch === 'check' ? 'pill-warn' : ''}" style="height:22px; font-size:11px;">
+                ${f.scriptMatch === 'exact' ? 'ตรงสคริปต์' : f.scriptMatch === 'check' ? 'ควรตรวจซ้ำ' : 'จากเสียง'}
+              </span>
+            </div>
+            <div class="audit-val tabular">${escHtml(f.value)}</div>
+            ${f.spokenQuote ? `<div class="audit-quote">“${escHtml(f.spokenQuote)}”</div>` : ''}
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-top:2px;">
+              <div style="display:flex; gap:6px;">
+                <button class="btn btn-sm play-snippet-btn" data-ts="${f.timestamp}" data-scene-id="${escHtml(f.sceneId)}">
+                  ${icon('play', 12)} <span class="tabular">ฟัง 3 วิ (${fmtSec(f.timestamp)})</span>
+                </button>
+                <button class="btn btn-sm btn-ghost jump-scene-btn" data-scene-id="${escHtml(f.sceneId)}">แก้ซีน</button>
+              </div>
+              <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; font-weight:600; cursor:pointer;">
+                <input type="checkbox" class="verify-fact-cb" data-fact-id="${escHtml(f.id)}" ${f.verified ? 'checked' : ''} />
+                <span>ยืนยัน</span>
+              </label>
+            </div>
+          </div>
+        `).join('')}
+    `;
+  } else {
+    body = `
+      <div style="display:flex; align-items:center; justify-content:space-between; padding:6px 4px;">
+        <label style="display:inline-flex; align-items:center; gap:7px; font-weight:600; font-size:13px; cursor:pointer;">
+          <input id="toggleSubsGlobal" type="checkbox" ${ep.subtitlesEnabled ? 'checked' : ''} />
+          <span>แสดงซับไตเติลในวิดีโอ</span>
+        </label>
+        <button id="addSubBtn" class="btn btn-sm">${icon('plus', 13)} <span>เพิ่มบรรทัด</span></button>
+      </div>
+      ${subs.map((s, idx) => `
+        <div class="sub-item">
+          <div class="sub-times tabular">
+            <div style="display:flex; align-items:center; gap:4px;">
+              <input type="number" step="0.1" class="time-mini sub-start-inp" data-sub-idx="${idx}" value="${s.start}" />
+              <span>–</span>
+              <input type="number" step="0.1" class="time-mini sub-end-inp" data-sub-idx="${idx}" value="${s.end}" />
+            </div>
+            <div style="display:flex; gap:4px;">
+              <button class="btn btn-sm btn-ghost play-snippet-btn" data-ts="${s.start}" title="ฟังท่อนนี้">${icon('play', 12)}</button>
+              <button class="btn btn-sm btn-ghost del-sub-btn" data-sub-idx="${idx}" title="ลบบรรทัด">${icon('trash', 12)}</button>
+            </div>
+          </div>
+          <textarea class="textarea sub-text-inp" data-sub-idx="${idx}" style="min-height:50px;">${escHtml(s.text)}</textarea>
+        </div>
+      `).join('')}
+    `;
+  }
+
+  return `
+    <aside class="left-rail">
+      <div class="rail-tabs">
+        <button class="rail-tab ${state.leftTab === 'scenes' ? 'active' : ''}" data-left-tab="scenes">
+          ${icon('layers', 14)} <span>ซีน (${scenes.length})</span>
+        </button>
+        <button class="rail-tab ${state.leftTab === 'audit' ? 'active' : ''}" data-left-tab="audit">
+          ${icon('shield_check', 14)} <span>ตัวเลข${unverifiedCount > 0 ? ` (${unverifiedCount})` : ''}</span>
+        </button>
+        <button class="rail-tab ${state.leftTab === 'subtitles' ? 'active' : ''}" data-left-tab="subtitles">
+          ${icon('subtitles', 14)} <span>ซับ (${subs.length})</span>
+        </button>
+      </div>
+      <div class="rail-body">${body}</div>
+    </aside>
+  `;
+}
+
+// ==========================================
+// RIGHT INSPECTOR (Scoped AI Edit + 10 Layouts + Motion + News Insert + Fields)
+// ==========================================
+function renderLayoutSpecificFields(sc) {
+  const d = sc.data || {};
+  const layout = sc.layout || 'opening_title';
+
+  if (layout === 'opening_title') {
+    return `
+      <div>
+        <label class="field-label">หัวข้อหลัก (บรรทัดบน)</label>
+        <input class="input sc-data-inp" data-path="title" value="${escHtml(d.title || '')}" />
+      </div>
+      <div>
+        <label class="field-label">คำเน้นสีส้ม (บรรทัดสอง)</label>
+        <input class="input sc-data-inp" data-path="accentTitle" value="${escHtml(d.accentTitle || '')}" />
+      </div>
+      <div>
+        <label class="field-label">คำบรรยายสรุป</label>
+        <textarea class="textarea sc-data-inp" data-path="subtitle">${escHtml(d.subtitle || '')}</textarea>
+      </div>
+    `;
+  }
+
+  if (layout === 'kpi_bar_chart') {
+    const bars = d.bars || [];
+    return `
+      <div class="two-col">
+        <div>
+          <label class="field-label">ตัวเลขเด่น (KPI)</label>
+          <input class="input sc-data-inp tabular" data-path="heroValue" value="${escHtml(d.heroValue || '')}" />
+        </div>
+        <div>
+          <label class="field-label">ป้ายสถานะ</label>
+          <input class="input sc-data-inp" data-path="badgeText" value="${escHtml(d.badgeText || '')}" />
+        </div>
+      </div>
+      <div>
+        <label class="field-label">คำอธิบายตัวเลขเด่น</label>
+        <input class="input sc-data-inp" data-path="heroLabel" value="${escHtml(d.heroLabel || '')}" />
+      </div>
+      <div>
+        <label class="field-label">หัวข้อกราฟแท่ง</label>
+        <input class="input sc-data-inp" data-path="chartTitle" value="${escHtml(d.chartTitle || '')}" />
+      </div>
+      <div style="display:flex; flex-direction:column; gap:6px;">
+        <span class="field-label">ข้อมูลแท่งกราฟ (${bars.length} แท่ง)</span>
+        ${bars.map((b, i) => `
+          <div class="three-col">
+            <input class="input sc-bar-inp" data-bar-idx="${i}" data-bar-key="label" value="${escHtml(b.label)}" placeholder="ชื่อแท่ง" />
+            <input class="input sc-bar-inp tabular" type="number" step="0.01" data-bar-idx="${i}" data-bar-key="value" value="${escHtml(b.value)}" placeholder="ค่า" />
+            <input class="input sc-bar-inp tabular" data-bar-idx="${i}" data-bar-key="display" value="${escHtml(b.display || b.value)}" placeholder="แสดงผล" />
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  if (layout === 'dual_kpi_gauge') {
+    return `
+      <div>
+        <label class="field-label">หัวข้อซีน</label>
+        <input class="input sc-data-inp" data-path="title" value="${escHtml(d.title || '')}" />
+      </div>
+      <div class="two-col">
+        <div>
+          <label class="field-label">ตัวเลขฝั่งซ้าย</label>
+          <input class="input sc-data-inp tabular" data-path="left.value" value="${escHtml(d.left?.value || '')}" />
+        </div>
+        <div>
+          <label class="field-label">ตัวเลขฝั่งขวา</label>
+          <input class="input sc-data-inp tabular" data-path="right.value" value="${escHtml(d.right?.value || '')}" />
+        </div>
+      </div>
+      <div class="two-col">
+        <div>
+          <label class="field-label">หัวข้อซ้าย</label>
+          <input class="input sc-data-inp" data-path="left.badge" value="${escHtml(d.left?.badge || '')}" />
+        </div>
+        <div>
+          <label class="field-label">หัวข้อขวา</label>
+          <input class="input sc-data-inp" data-path="right.badge" value="${escHtml(d.right?.badge || '')}" />
+        </div>
+      </div>
+    `;
+  }
+
+  if (layout === 'stock_picks') {
+    const stocks = d.stocks || [];
+    return `
+      <div>
+        <label class="field-label">หัวข้อซีนหุ้นเด่น</label>
+        <input class="input sc-data-inp" data-path="title" value="${escHtml(d.title || '')}" />
+      </div>
+      <div style="display:flex; flex-direction:column; gap:6px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="field-label" style="margin:0;">รายชื่อหุ้น (${stocks.length}/8)</span>
+          ${stocks.length < 8 ? `<button id="addStockBtn" class="btn btn-sm">${icon('plus', 12)} <span>เพิ่มหุ้น</span></button>` : ''}
+        </div>
+        ${stocks.map((st, i) => `
+          <div style="display:grid; grid-template-columns: 96px 1fr 28px; gap:6px; align-items:center;">
+            <input class="input sc-stock-inp" data-st-idx="${i}" data-st-key="symbol" value="${escHtml(st.symbol)}" placeholder="TICKER" />
+            <input class="input sc-stock-inp" data-st-idx="${i}" data-st-key="desc" value="${escHtml(st.desc || '')}" placeholder="จุดเด่น" />
+            <button class="btn btn-sm btn-ghost del-stock-btn" data-st-idx="${i}" style="padding:0;">${icon('trash', 13)}</button>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  if (layout === 'news_insert') {
+    const metrics = d.metrics || [];
+    return `
+      <div>
+        <label class="field-label">พาดหัวข่าว</label>
+        <input class="input sc-data-inp" data-path="title" value="${escHtml(d.title || '')}" />
+      </div>
+      <div>
+        <label class="field-label">สรุปประเด็นสำคัญ</label>
+        <textarea class="textarea sc-data-inp" data-path="summary">${escHtml(d.summary || '')}</textarea>
+      </div>
+      ${metrics.map((m, i) => `
+        <div class="two-col">
+          <input class="input sc-nim-inp" data-m-idx="${i}" data-m-key="label" value="${escHtml(m.label || '')}" placeholder="ชื่อตัวเลข" />
+          <input class="input sc-nim-inp tabular" data-m-idx="${i}" data-m-key="value" value="${escHtml(m.value || '')}" placeholder="ค่าตัวเลข" />
+        </div>
+      `).join('')}
+    `;
+  }
+
+  if (layout === 'closing_channels') {
+    return `
+      <div>
+        <label class="field-label">ข้อความปิดรายการ</label>
+        <input class="input sc-data-inp" data-path="title" value="${escHtml(d.title || '')}" />
+      </div>
+      <div>
+        <label class="field-label">เว็บไซต์</label>
+        <input class="input sc-data-inp" data-path="website" value="${escHtml(d.website || '')}" />
+      </div>
+    `;
+  }
+
+  // Generic structured editor for cost_flow, trend_line_forecast, three_col_cards, earnings_yoy_qoq
+  return `
+    <div>
+      <label class="field-label">หัวข้อซีน</label>
+      <input class="input sc-data-inp" data-path="title" value="${escHtml(d.title || '')}" />
+    </div>
+    <div>
+      <label class="field-label">ป้ายกำกับ (Badge)</label>
+      <input class="input sc-data-inp" data-path="badge" value="${escHtml(d.badge || '')}" />
+    </div>
+    <p style="font-size:12px; color:var(--ink-secondary); margin:0;">
+      แนะนำใช้กล่อง <strong>"สั่ง AI แก้ซีนนี้"</strong> ด้านบนเพื่อปรับตัวเลขหรือตารางในซีนนี้ได้อย่างแม่นยำ
+    </p>
+  `;
+}
+
+function renderInspectorHtml() {
+  const sc = getSelectedScene();
+  if (!sc) {
+    return `<div style="font-size:13px; color:var(--ink-muted);">เลือกซีนจากรายการด้านซ้ายหรือไทม์ไลน์เพื่อแก้ไข</div>`;
+  }
+  const canUndo = Boolean(state.sceneUndoMap[sc.id]);
+  const ni = sc.newsInsert || { url: '', mode: 'split', credit: '', kenBurns: true };
+
+  return `
+    <!-- SCOPED AI EDIT -->
+    <section class="insp-section" style="background:var(--accent-soft); border-color:var(--accent-border);">
+      <div class="insp-title">
+        <div class="insp-title-left" style="color:var(--accent);">${icon('sparkles', 15)} <span>สั่ง AI แก้ซีนนี้ (Scoped AI Edit)</span></div>
+        ${canUndo ? `<button id="undoSceneBtn" class="btn btn-sm">${icon('undo', 13)} <span>Undo</span></button>` : ''}
+      </div>
+      <textarea id="scopedAiInput" class="textarea" placeholder="เช่น เปลี่ยนเป็นกราฟเปรียบเทียบ 3 แท่ง หรือ เน้นตัวเลข +3.13% ให้เด่นขึ้น">${escHtml(state.aiPrompt)}</textarea>
+      <div class="chip-row">
+        <button class="chip-btn ai-chip-btn" data-prompt="เปลี่ยนซีนนี้เป็นกราฟแท่งเปรียบเทียบ">กราฟแท่ง</button>
+        <button class="chip-btn ai-chip-btn" data-prompt="สรุปข้อความในซีนนี้ให้สั้นกระชับอ่านง่าย">สรุปให้กระชับ</button>
+        <button class="chip-btn ai-chip-btn" data-prompt="เน้นตัวเลขสำคัญให้เด่นขึ้น">เน้นตัวเลข</button>
+      </div>
+      <button id="runScopedAiBtn" class="btn btn-primary" ${state.aiEditing ? 'disabled' : ''}>
+        ${icon('sparkles', 15)} <span>${state.aiEditing ? 'AI กำลังปรับซีนนี้...' : 'ปรับเฉพาะซีนนี้'}</span>
+      </button>
+    </section>
+
+    <!-- LAYOUT SWITCHER -->
+    <section class="insp-section">
+      <div class="insp-title">
+        <div class="insp-title-left">${icon('grid', 15)} <span>รูปแบบซีน (10 Layouts)</span></div>
+      </div>
+      <div class="layout-grid">
+        ${LAYOUT_CATALOG.map(l => `
+          <button class="layout-opt ${sc.layout === l.id ? 'active' : ''}" data-layout-id="${escHtml(l.id)}" title="${escHtml(l.desc)}">
+            <span>${escHtml(l.name)}</span>
+          </button>
+        `).join('')}
+      </div>
+    </section>
+
+    <!-- MOTION & TRANSITION -->
+    <section class="insp-section">
+      <div class="insp-title">
+        <div class="insp-title-left">${icon('motion', 15)} <span>โมชั่น &amp; ทรานซิชัน</span></div>
+      </div>
+      <div class="two-col">
+        <div>
+          <label class="field-label">แอนิเมชันเข้าซีน</label>
+          <select id="scMotionSelect" class="select">
+            ${MOTION_PRESETS.map(m => `<option value="${escHtml(m.id)}" ${sc.motionPreset === m.id ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="field-label">ทรานซิชัน</label>
+          <select id="scTransitionSelect" class="select">
+            <option value="fade" ${sc.transition === 'fade' ? 'selected' : ''}>Fade (เฟดนุ่ม)</option>
+            <option value="smoothleft" ${sc.transition === 'smoothleft' ? 'selected' : ''}>Smooth Slide (เลื่อน)</option>
+          </select>
+        </div>
+      </div>
+      <div class="two-col">
+        <div>
+          <label class="field-label">สปอนเซอร์มุมขวา</label>
+          <select id="scSponsorSelect" class="select">
+            <option value="NER" ${sc.sponsor === 'NER' ? 'selected' : ''}>NER</option>
+            <option value="GUNKUL" ${sc.sponsor === 'GUNKUL' ? 'selected' : ''}>GUNKUL</option>
+            <option value="PT" ${sc.sponsor === 'PT' ? 'selected' : ''}>PT</option>
+            <option value="ALL" ${sc.sponsor === 'ALL' ? 'selected' : ''}>รวมทั้ง 3 แบรนด์</option>
+            <option value="NONE" ${sc.sponsor === 'NONE' ? 'selected' : ''}>ไม่แสดง</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">พื้นหลัง Editorial</label>
+          <select id="scBackdropSelect" class="select">
+            ${BACKDROP_OPTIONS.map(b => `<option value="${escHtml(b.id)}" ${sc.backdrop === b.id ? 'selected' : ''}>${escHtml(b.name)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <!-- NEWS INSERT -->
+    <section class="insp-section">
+      <div class="insp-title">
+        <div class="insp-title-left">${icon('image', 15)} <span>แทรกรูปข่าว (News Insert)</span></div>
+        ${ni.url ? `<button id="clearNewsImgBtn" class="btn btn-sm btn-ghost">ลบรูป</button>` : ''}
+      </div>
+      ${ni.url ? `<img src="${escHtml(ni.url)}" class="ni-thumb" alt="News Insert Preview" />` : ''}
+      <label class="dropzone" style="padding:14px;" for="newsImageInput">
+        <div style="font-size:12px; font-weight:600; color:var(--accent);">
+          ${ni.url ? 'คลิกเพื่อเปลี่ยนรูปข่าวใหม่' : 'อัปโหลดหรือลากรูปข่าว (.jpg / .png) มาวาง'}
+        </div>
+        <input id="newsImageInput" type="file" accept="image/*" class="hidden" />
+      </label>
+      <div class="three-col">
+        <button class="btn btn-sm ni-mode-btn ${ni.mode === 'full' ? 'btn-soft-orange' : ''}" data-ni-mode="full">เต็มกรอบ</button>
+        <button class="btn btn-sm ni-mode-btn ${ni.mode === 'split' ? 'btn-soft-orange' : ''}" data-ni-mode="split">ซ้าย–ขวา</button>
+        <button class="btn btn-sm ni-mode-btn ${ni.mode === 'pip' ? 'btn-soft-orange' : ''}" data-ni-mode="pip">กรอบลอย</button>
+      </div>
+      <div>
+        <label class="field-label">เครดิตแหล่งข่าว</label>
+        <input id="niCreditInput" class="input" type="text" placeholder="เช่น กระทรวงพาณิชย์ / SET" value="${escHtml(ni.credit || '')}" />
+      </div>
+      <label style="display:inline-flex; align-items:center; gap:7px; font-size:12px; font-weight:600; cursor:pointer;">
+        <input id="niKenBurnsCb" type="checkbox" ${ni.kenBurns !== false ? 'checked' : ''} />
+        <span>เปิด Ken Burns Zoom (ซูมภาพนุ่มนวล)</span>
+      </label>
+    </section>
+
+    <!-- SCENE DATA FIELDS -->
+    <section class="insp-section">
+      <div class="insp-title">
+        <div class="insp-title-left">${icon('bar_chart', 15)} <span>ข้อความ &amp; ตัวเลขในซีน</span></div>
+      </div>
+      <div class="two-col">
+        <div>
+          <label class="field-label">เริ่ม (วินาที)</label>
+          <input id="scStartInput" class="input tabular" type="number" step="0.1" value="${sc.start}" />
+        </div>
+        <div>
+          <label class="field-label">จบ (วินาที)</label>
+          <input id="scEndInput" class="input tabular" type="number" step="0.1" value="${sc.end}" />
+        </div>
+      </div>
+      <div>
+        <label class="field-label">ป้ายหัวข้อบนซ้าย (Section Tag)</label>
+        <input id="scTagInput" class="input" value="${escHtml(sc.sectionTag || '')}" />
+      </div>
+      <div>
+        <label class="field-label">แถบวิ่งด้านล่าง (Lower-Third)</label>
+        <input id="scTickerInput" class="input" value="${escHtml(sc.tickerText || '')}" />
+      </div>
+      ${renderLayoutSpecificFields(sc)}
+    </section>
+  `;
+}
+
+function renderInspectorDom() {
+  const el = document.getElementById('rightInspector');
+  if (!el) return;
+  el.innerHTML = renderInspectorHtml();
+  bindInspectorEvents();
+}
+
+// ==========================================
+// RENDER STUDIO VIEW
+// ==========================================
+function renderStudioView() {
+  const ep = state.episode;
+  const scenes = ep.scenes || [];
+  const totalDur = Math.max(1, ep.duration || 1);
+
+  return `
+    ${renderTopBar(false)}
+    <div class="studio-grid">
+      ${renderLeftRail()}
+
+      <main class="center-stage">
+        <div class="preview-wrap">
+          <div id="previewFrameOuter" class="preview-frame-outer">
+            <iframe id="previewIframe" class="preview-iframe" title="พรีวิววิดีโอ 16:9"></iframe>
+          </div>
+          <div class="transport-bar">
+            <div style="display:flex; align-items:center; gap:6px;">
+              <button id="prevSceneBtn" class="btn btn-sm">${icon('prev', 14)} <span>ก่อนหน้า</span></button>
+              <button id="playPauseBtn" class="btn btn-sm btn-primary">
+                ${state.isPlaying ? `${icon('pause', 15)} <span>หยุด</span>` : `${icon('play', 15)} <span>เล่น</span>`}
+              </button>
+              <button id="nextSceneBtn" class="btn btn-sm"><span>ถัดไป</span> ${icon('next', 14)}</button>
+              <span id="timecodeReadout" class="timecode-readout tabular">${fmtSec(state.currentTime)} / ${fmtSec(ep.duration)}</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <button id="replayMotionBtn" class="btn btn-sm btn-soft-orange" title="เล่นแอนิเมชันของซีนนี้ซ้ำ">
+                ${icon('replay', 14)} <span>เล่นโมชั่นซีนนี้ซ้ำ</span>
+              </button>
+              <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; font-weight:600; cursor:pointer;">
+                <input id="introOutroCb" type="checkbox" ${ep.useShowIntroOutro ? 'checked' : ''} />
+                <span>Intro/Outro</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <section class="timeline-dock">
+          <div class="timeline-head">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-weight:700; font-size:13px;">Scene Timeline</span>
+              <span class="pill tabular">${scenes.length} ซีน</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <button id="dupSceneBtn" class="btn btn-sm">${icon('copy', 13)} <span>ทำสำเนาซีน</span></button>
+              <button id="delSceneBtn" class="btn btn-sm btn-ghost" ${scenes.length <= 1 ? 'disabled' : ''}>${icon('trash', 13)} <span>ลบซีน</span></button>
+            </div>
+          </div>
+
+          <div id="waveformWrap" class="waveform-wrap" title="คลิกเพื่อย้ายจุดเล่นเสียง">
+            <canvas id="waveformCanvas" class="waveform-canvas"></canvas>
+            <div id="playheadLine" class="playhead-line" style="left:${Math.min(100, (state.currentTime / totalDur) * 100)}%;"></div>
+          </div>
+
+          <div class="scene-track">
+            ${scenes.map((sc, idx) => {
+              const dur = Math.max(1, sc.end - sc.start);
+              const pct = Math.max(6, (dur / totalDur) * 100);
+              return `
+                <div class="tl-seg ${sc.id === state.selectedSceneId ? 'active' : ''}" data-scene-id="${escHtml(sc.id)}" style="width:${pct.toFixed(2)}%;">
+                  <div class="tl-seg-name">${idx + 1}. ${escHtml(sc.sectionTag || sc.layout)}</div>
+                  <div class="tl-seg-time tabular">${fmtSec(sc.start)} (${dur.toFixed(1)}s)</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </section>
+      </main>
+
+      <aside id="rightInspector" class="right-inspector">
+        ${renderInspectorHtml()}
+      </aside>
+    </div>
+  `;
+}
+
+// ==========================================
+// DIALOGS (Settings & Render Progress)
+// ==========================================
+function renderModals() {
+  let html = '';
+  if (state.showSettings) {
+    html += `
+      <div class="modal-backdrop" id="settingsModalBackdrop">
+        <div class="modal-card" role="dialog" aria-modal="true">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div style="font-weight:700; font-size:16px; display:flex; align-items:center; gap:8px;">
+              ${icon('settings', 18)} <span>ตั้งค่า Gemini API</span>
+            </div>
+            <button id="closeSettingsBtn" class="btn btn-sm btn-ghost">ปิด</button>
+          </div>
+          <div>
+            <label class="field-label">Gemini API Key (เก็บเฉพาะในเครื่อง .env.local ไม่ขึ้น GitHub)</label>
+            <input id="settingsKeyInput" class="input" type="password" placeholder="${state.settings.hasApiKey ? `คีย์ปัจจุบัน: ${escHtml(state.settings.maskedKey)} (เว้นว่างถ้าไม่เปลี่ยน)` : 'AIza...'}" />
+          </div>
+          <div>
+            <label class="field-label">โมเดล AI</label>
+            <select id="settingsModelSelect" class="select">
+              <option value="gemini-2.5-flash" ${state.settings.model === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (เร็ว ประหยัด ~0.5 บาท/คลิป)</option>
+              <option value="gemini-2.5-pro" ${state.settings.model === 'gemini-2.5-pro' ? 'selected' : ''}>gemini-2.5-pro (วิเคราะห์ลึก ~2-3 บาท/คลิป)</option>
+            </select>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
+            <button id="saveSettingsBtn" class="btn btn-primary">${icon('check', 15)} <span>บันทึกการตั้งค่า</span></button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (state.renderJob.open) {
+    const r = state.renderJob;
+    html += `
+      <div class="modal-backdrop">
+        <div class="modal-card" role="dialog" aria-modal="true">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div style="font-weight:700; font-size:16px; display:flex; align-items:center; gap:8px;">
+              ${icon('film', 18)} <span>เรนเดอร์วิดีโอ 1080p MP4</span>
+            </div>
+            ${r.state !== 'running' ? `<button id="closeRenderModalBtn" class="btn btn-sm btn-ghost">ปิด</button>` : ''}
+          </div>
+          <div style="font-size:13px; color:var(--ink-secondary);">${escHtml(r.stepLabel || 'กำลังเตรียมระบบ...')}</div>
+          <div class="progress-bar-bg">
+            <div class="progress-bar-fill" style="width:${r.percent || 0}%;"></div>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--ink-muted);" class="tabular">
+            <span>โหมด: ${state.renderMode === 'motion' ? 'Motion 25fps' : 'Fast Static'}</span>
+            <span>${r.percent || 0}%</span>
+          </div>
+          ${r.state === 'done' ? `
+            <div style="display:flex; justify-content:flex-end; gap:8px;">
+              <a class="btn btn-primary" href="/api/episodes/${escHtml(state.episode.id)}/download">
+                ${icon('download', 16)} <span>ดาวน์โหลดไฟล์ MP4</span>
+              </a>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  return html;
+}
+
+function refreshLeftRailOnly() {
+  const rail = document.querySelector('.left-rail');
+  if (rail) {
+    rail.outerHTML = renderLeftRail();
+    bindLeftRailEvents();
+    updateAuditBadgeDom();
+  } else {
+    renderApp();
+  }
+}
+
+function bindLeftRailEvents() {
+  document.querySelectorAll('[data-left-tab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.leftTab = btn.dataset.leftTab;
+      refreshLeftRailOnly();
+    });
+  });
+
+  document.querySelectorAll('.left-rail .scene-item').forEach(el => {
+    el.addEventListener('click', () => {
+      const id = el.dataset.sceneId;
+      const sc = state.episode.scenes.find(s => s.id === id);
+      if (!sc) return;
+      state.selectedSceneId = id;
+      state.currentTime = sc.start;
+      if (state.audioEl.src) state.audioEl.currentTime = sc.start;
+      renderStudioOnlySceneSelection();
+    });
+  });
+
+  document.getElementById('addSceneBtn')?.addEventListener('click', () => {
+    const scenes = state.episode.scenes;
+    const last = scenes[scenes.length - 1];
+    const start = last ? last.end : 0;
+    const end = Math.min(state.episode.duration || start + 10, start + 10);
+    const newSc = {
+      id: 'sc_' + Date.now().toString(36),
+      start,
+      end: end > start + 1 ? end : start + 8,
+      layout: 'news_insert',
+      sectionTag: 'ซีนใหม่',
+      sponsor: 'NER',
+      backdrop: 'skyline',
+      motionPreset: 'broadcast_motion',
+      transition: 'fade',
+      tickerText: state.episode.title,
+      data: { badge: 'สรุปข่าว', title: 'หัวข้อข่าวใหม่', summary: 'พิมพ์สรุปประเด็นที่ต้องการสื่อสาร' },
+      newsInsert: { url: '', mode: 'split', credit: '', kenBurns: true },
+    };
+    scenes.push(newSc);
+    state.selectedSceneId = newSc.id;
+    scheduleAutoSave();
+    renderApp();
+  });
+
+  document.querySelectorAll('.verify-fact-cb').forEach(cb => {
+    cb.addEventListener('change', (e) => {
+      const fact = state.episode.numericFacts.find(f => f.id === cb.dataset.factId);
+      if (fact) {
+        fact.verified = e.target.checked;
+        scheduleAutoSave();
+        refreshLeftRailOnly();
+      }
+    });
+  });
+
+  document.getElementById('verifyAllFactsBtn')?.addEventListener('click', () => {
+    (state.episode.numericFacts || []).forEach(f => { f.verified = true; });
+    scheduleAutoSave();
+    refreshLeftRailOnly();
+    showToast('ยืนยันตัวเลขครบทุกรายการแล้ว พร้อมเรนเดอร์ MP4');
+  });
+
+  document.querySelectorAll('.jump-scene-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.selectedSceneId = btn.dataset.sceneId;
+      state.leftTab = 'scenes';
+      refreshLeftRailOnly();
+      renderStudioOnlySceneSelection();
+    });
+  });
+
+  document.querySelectorAll('.play-snippet-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!state.audioEl.src) return showToast('ตอนนี้ไม่มีไฟล์เสียงสำหรับเล่น');
+      const ts = Math.max(0, Number(btn.dataset.ts || 0) - 0.8);
+      if (btn.dataset.sceneId) state.selectedSceneId = btn.dataset.sceneId;
+      clearTimeout(state.snippetTimer);
+      state.audioEl.currentTime = ts;
+      state.audioEl.play().catch(() => {});
+      state.snippetTimer = setTimeout(() => {
+        state.audioEl.pause();
+      }, 3600);
+    });
+  });
+
+  document.getElementById('toggleSubsGlobal')?.addEventListener('change', (e) => {
+    state.episode.subtitlesEnabled = e.target.checked;
+    scheduleAutoSave();
+    updatePreviewIframe(false);
+  });
+
+  document.getElementById('addSubBtn')?.addEventListener('click', () => {
+    const subs = state.episode.subtitles;
+    const last = subs[subs.length - 1];
+    const start = last ? last.end + 0.2 : 0;
+    subs.push({ id: 'sub_' + Date.now().toString(36), start: +start.toFixed(1), end: +(start + 4).toFixed(1), text: 'ข้อความซับไตเติลใหม่' });
+    scheduleAutoSave();
+    refreshLeftRailOnly();
+  });
+
+  document.querySelectorAll('.sub-start-inp').forEach(inp => {
+    inp.addEventListener('change', (e) => {
+      const idx = Number(inp.dataset.subIdx);
+      state.episode.subtitles[idx].start = Number(e.target.value) || 0;
+      scheduleAutoSave();
+    });
+  });
+  document.querySelectorAll('.sub-end-inp').forEach(inp => {
+    inp.addEventListener('change', (e) => {
+      const idx = Number(inp.dataset.subIdx);
+      state.episode.subtitles[idx].end = Number(e.target.value) || 0;
+      scheduleAutoSave();
+    });
+  });
+  document.querySelectorAll('.sub-text-inp').forEach(inp => {
+    inp.addEventListener('input', (e) => {
+      const idx = Number(inp.dataset.subIdx);
+      state.episode.subtitles[idx].text = e.target.value;
+      scheduleAutoSave();
+      updatePreviewIframe(false);
+    });
+  });
+  document.querySelectorAll('.del-sub-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.episode.subtitles.splice(Number(btn.dataset.subIdx), 1);
+      scheduleAutoSave();
+      refreshLeftRailOnly();
+    });
+  });
+}
+function setDeep(obj, dotPath, value) {
+  const parts = dotPath.split('.');
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  cur[parts[parts.length - 1]] = value;
+}
+
+function bindInspectorEvents() {
+  const sc = getSelectedScene();
+  if (!sc) return;
+
+  document.getElementById('scopedAiInput')?.addEventListener('input', (e) => {
+    state.aiPrompt = e.target.value;
+  });
+
+  document.querySelectorAll('.ai-chip-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.aiPrompt = btn.dataset.prompt;
+      const inp = document.getElementById('scopedAiInput');
+      if (inp) inp.value = state.aiPrompt;
+    });
+  });
+
+  document.getElementById('undoSceneBtn')?.addEventListener('click', () => {
+    const prev = state.sceneUndoMap[sc.id];
+    if (!prev) return;
+    const idx = state.episode.scenes.findIndex(s => s.id === sc.id);
+    if (idx !== -1) {
+      state.episode.scenes[idx] = prev;
+      delete state.sceneUndoMap[sc.id];
+      scheduleAutoSave();
+      renderApp();
+      showToast('ย้อนกลับซีนก่อนหน้าแล้ว');
+    }
+  });
+
+  document.getElementById('runScopedAiBtn')?.addEventListener('click', async () => {
+    if (!state.aiPrompt.trim()) return showToast('กรุณาพิมพ์คำสั่งให้ AI แก้ไขซีนนี้');
+    state.aiEditing = true;
+    renderInspectorDom();
+    try {
+      state.sceneUndoMap[sc.id] = structuredClone(sc);
+      const res = await api(`/api/episodes/${state.episode.id}/scenes/${sc.id}/ai-edit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ instruction: state.aiPrompt }),
+      });
+      state.episode = res.episode;
+      state.aiPrompt = '';
+      state.aiEditing = false;
+      renderApp();
+      showToast(res.summary || 'AI ปรับปรุงซีนนี้เรียบร้อย');
+    } catch (err) {
+      state.aiEditing = false;
+      renderInspectorDom();
+      showToast(`เกิดข้อผิดพลาด: ${err.message}`);
+    }
+  });
+
+  document.querySelectorAll('.layout-opt').forEach(btn => {
+    btn.addEventListener('click', () => {
+      sc.layout = btn.dataset.layoutId;
+      scheduleAutoSave();
+      renderInspectorDom();
+      updatePreviewIframe(true);
+    });
+  });
+
+  document.getElementById('scMotionSelect')?.addEventListener('change', (e) => {
+    sc.motionPreset = e.target.value;
+    scheduleAutoSave();
+    updatePreviewIframe(true);
+  });
+
+  document.getElementById('scTransitionSelect')?.addEventListener('change', (e) => {
+    sc.transition = e.target.value;
+    scheduleAutoSave();
+  });
+
+  document.getElementById('scSponsorSelect')?.addEventListener('change', (e) => {
+    sc.sponsor = e.target.value;
+    scheduleAutoSave();
+    updatePreviewIframe(false);
+  });
+
+  document.getElementById('scBackdropSelect')?.addEventListener('change', (e) => {
+    sc.backdrop = e.target.value;
+    scheduleAutoSave();
+    updatePreviewIframe(false);
+  });
+
+  // News Insert
+  document.getElementById('newsImageInput')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('image', file);
+    if (sc.layout !== 'news_insert') fd.append('switchLayout', 'true');
+    try {
+      const res = await api(`/api/episodes/${state.episode.id}/scenes/${sc.id}/image`, {
+        method: 'POST',
+        body: fd,
+      });
+      state.episode = res.episode;
+      renderApp();
+      showToast('แทรกรูปข่าวเข้าซีนเรียบร้อย');
+    } catch (err) {
+      showToast(`อัปโหลดรูปไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
+  document.getElementById('clearNewsImgBtn')?.addEventListener('click', () => {
+    if (sc.newsInsert) sc.newsInsert.url = '';
+    scheduleAutoSave();
+    renderInspectorDom();
+    updatePreviewIframe(true);
+  });
+
+  document.querySelectorAll('.ni-mode-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      sc.newsInsert = sc.newsInsert || { url: '', mode: 'split', credit: '', kenBurns: true };
+      sc.newsInsert.mode = btn.dataset.niMode;
+      scheduleAutoSave();
+      renderInspectorDom();
+      updatePreviewIframe(true);
+    });
+  });
+
+  document.getElementById('niCreditInput')?.addEventListener('input', (e) => {
+    sc.newsInsert = sc.newsInsert || { url: '', mode: 'split', credit: '', kenBurns: true };
+    sc.newsInsert.credit = e.target.value;
+    scheduleAutoSave();
+    updatePreviewIframe(false);
+  });
+
+  document.getElementById('niKenBurnsCb')?.addEventListener('change', (e) => {
+    sc.newsInsert = sc.newsInsert || { url: '', mode: 'split', credit: '', kenBurns: true };
+    sc.newsInsert.kenBurns = e.target.checked;
+    scheduleAutoSave();
+  });
+
+  // Timing & Common fields
+  document.getElementById('scStartInput')?.addEventListener('change', (e) => {
+    sc.start = Math.max(0, Number(e.target.value) || 0);
+    scheduleAutoSave();
+    renderApp();
+  });
+  document.getElementById('scEndInput')?.addEventListener('change', (e) => {
+    sc.end = Math.max(sc.start + 1, Number(e.target.value) || sc.start + 5);
+    scheduleAutoSave();
+    renderApp();
+  });
+  document.getElementById('scTagInput')?.addEventListener('input', (e) => {
+    sc.sectionTag = e.target.value;
+    scheduleAutoSave();
+    updatePreviewIframe(false);
+  });
+  document.getElementById('scTickerInput')?.addEventListener('input', (e) => {
+    sc.tickerText = e.target.value;
+    scheduleAutoSave();
+    updatePreviewIframe(false);
+  });
+
+  // Layout specific inputs
+  document.querySelectorAll('.sc-data-inp').forEach(inp => {
+    inp.addEventListener('input', (e) => {
+      sc.data = sc.data || {};
+      setDeep(sc.data, inp.dataset.path, e.target.value);
+      scheduleAutoSave();
+      updatePreviewIframe(false);
+    });
+  });
+
+  document.querySelectorAll('.sc-bar-inp').forEach(inp => {
+    inp.addEventListener('input', (e) => {
+      const idx = Number(inp.dataset.barIdx);
+      const key = inp.dataset.barKey;
+      if (sc.data?.bars?.[idx]) {
+        sc.data.bars[idx][key] = key === 'value' ? Number(e.target.value) || 0 : e.target.value;
+        scheduleAutoSave();
+        updatePreviewIframe(false);
+      }
+    });
+  });
+
+  document.querySelectorAll('.sc-stock-inp').forEach(inp => {
+    inp.addEventListener('input', (e) => {
+      const idx = Number(inp.dataset.stIdx);
+      const key = inp.dataset.stKey;
+      if (sc.data?.stocks?.[idx]) {
+        sc.data.stocks[idx][key] = e.target.value;
+        scheduleAutoSave();
+        updatePreviewIframe(false);
+      }
+    });
+  });
+
+  document.getElementById('addStockBtn')?.addEventListener('click', () => {
+    sc.data = sc.data || {};
+    sc.data.stocks = sc.data.stocks || [];
+    if (sc.data.stocks.length < 8) {
+      sc.data.stocks.push({ symbol: 'PTT', desc: 'ปันผลสม่ำเสมอ', tone: 'gold' });
+      scheduleAutoSave();
+      renderInspectorDom();
+      updatePreviewIframe(true);
+    }
+  });
+
+  document.querySelectorAll('.del-stock-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.stIdx);
+      sc.data?.stocks?.splice(idx, 1);
+      scheduleAutoSave();
+      renderInspectorDom();
+      updatePreviewIframe(true);
+    });
+  });
+
+  document.querySelectorAll('.sc-nim-inp').forEach(inp => {
+    inp.addEventListener('input', (e) => {
+      const idx = Number(inp.dataset.mIdx);
+      const key = inp.dataset.mKey;
+      if (sc.data?.metrics?.[idx]) {
+        sc.data.metrics[idx][key] = e.target.value;
+        scheduleAutoSave();
+        updatePreviewIframe(false);
+      }
+    });
+  });
+}
+
+function bindGlobalEvents() {
+  // Modals
+  document.getElementById('openSettingsBtn')?.addEventListener('click', () => {
+    state.showSettings = true;
+    renderApp();
+  });
+  document.getElementById('closeSettingsBtn')?.addEventListener('click', () => {
+    state.showSettings = false;
+    renderApp();
+  });
+  document.getElementById('saveSettingsBtn')?.addEventListener('click', async () => {
+    const apiKey = document.getElementById('settingsKeyInput')?.value || '';
+    const model = document.getElementById('settingsModelSelect')?.value || 'gemini-2.5-flash';
+    try {
+      const res = await api('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey, model }),
+      });
+      state.settings = res;
+      state.showSettings = false;
+      renderApp();
+      showToast('บันทึกการตั้งค่า Gemini API แล้ว');
+    } catch (err) {
+      showToast(`บันทึกไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
+  document.getElementById('closeRenderModalBtn')?.addEventListener('click', () => {
+    state.renderJob.open = false;
+    renderApp();
+  });
+
+  if (state.view === 'starter') {
+    const dz = document.getElementById('audioDropzone');
+    const fi = document.getElementById('audioFileInput');
+    fi?.addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      if (f) {
+        state.uploadFile = f;
+        if (!state.uploadTitle) state.uploadTitle = f.name.replace(/\.[^.]+$/, '');
+        renderApp();
+      }
+    });
+    dz?.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('drag-over'); });
+    dz?.addEventListener('dragleave', () => dz.classList.remove('drag-over'));
+    dz?.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dz.classList.remove('drag-over');
+      const f = e.dataTransfer.files?.[0];
+      if (f) {
+        state.uploadFile = f;
+        if (!state.uploadTitle) state.uploadTitle = f.name.replace(/\.[^.]+$/, '');
+        renderApp();
+      }
+    });
+
+    document.getElementById('starterTitleInput')?.addEventListener('input', (e) => { state.uploadTitle = e.target.value; });
+    document.getElementById('starterTemplateSelect')?.addEventListener('change', (e) => { state.uploadTemplateId = e.target.value; });
+    document.getElementById('starterScriptInput')?.addEventListener('input', (e) => { state.uploadScript = e.target.value; });
+
+    document.getElementById('openDemoBtn')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/episodes/demo', { method: 'POST' });
+        loadEpisodeIntoStudio(res.episode);
+        showToast('เปิดตอนตัวอย่าง "ส่องเงินเฟ้อเดือน พ.ย. 69" แล้ว');
+      } catch (err) {
+        showToast(`เปิดตอนตัวอย่างไม่สำเร็จ: ${err.message}`);
+      }
+    });
+
+    document.getElementById('createAnalyzeBtn')?.addEventListener('click', async () => {
+      if (!state.uploadFile) return;
+      state.analyzing = true;
+      state.analyzeStepText = 'กำลังอัปโหลดไฟล์เสียง...';
+      renderApp();
+      try {
+        const fd = new FormData();
+        fd.append('audio', state.uploadFile);
+        fd.append('title', state.uploadTitle || 'ตอนใหม่ - หุ้นร้อน INSIDE');
+        fd.append('templateId', state.uploadTemplateId);
+        fd.append('sourceScript', state.uploadScript);
+        const created = await api('/api/episodes', { method: 'POST', body: fd });
+
+        state.analyzeStepText = 'AI กำลังถอดเสียง แบ่งซีน และดึงตัวเลข 100%...';
+        renderApp();
+
+        const analyzed = await api(`/api/episodes/${created.episode.id}/analyze`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sourceScript: state.uploadScript }),
+        });
+        state.analyzing = false;
+        state.uploadFile = null;
+        loadEpisodeIntoStudio(analyzed.episode);
+        showToast('AI สร้างโครงสร้างซีน ตัวเลข และซับไตเติลเรียบร้อย');
+      } catch (err) {
+        state.analyzing = false;
+        renderApp();
+        showToast(`วิเคราะห์เสียงไม่สำเร็จ: ${err.message}`);
+      }
+    });
+
+    document.querySelectorAll('.open-ep-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const res = await api(`/api/episodes/${btn.dataset.epId}`);
+        loadEpisodeIntoStudio(res.episode);
+      });
+    });
+
+    document.querySelectorAll('.del-ep-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        await api(`/api/episodes/${btn.dataset.epId}`, { method: 'DELETE' });
+        const listRes = await api('/api/episodes');
+        state.episodesList = listRes.episodes;
+        renderApp();
+        showToast('ลบ Episode เรียบร้อย');
+      });
+    });
+    return;
+  }
+
+  // STUDIO VIEW EVENTS
+  document.getElementById('backToStarterBtn')?.addEventListener('click', async () => {
+    state.audioEl.pause();
+    state.view = 'starter';
+    const listRes = await api('/api/episodes');
+    state.episodesList = listRes.episodes;
+    renderApp();
+  });
+
+  document.getElementById('epTitleInput')?.addEventListener('input', (e) => {
+    state.episode.title = e.target.value;
+    scheduleAutoSave();
+    updatePreviewIframe(false);
+  });
+
+  document.getElementById('renderModeSelect')?.addEventListener('change', (e) => {
+    state.renderMode = e.target.value;
+    updatePreviewIframe(true);
+  });
+
+  document.getElementById('auditGatePill')?.addEventListener('click', () => {
+    state.leftTab = 'audit';
+    renderApp();
+  });
+
+  document.getElementById('renderMainBtn')?.addEventListener('click', async () => {
+    const { unlocked, total, verified } = getAuditSummary(state.episode);
+    if (!unlocked) {
+      state.leftTab = 'audit';
+      renderApp();
+      showToast(`กรุณายืนยันตัวเลขให้ครบก่อนเรนเดอร์ (${verified}/${total})`);
+      return;
+    }
+
+    try {
+      // Flush latest edits first
+      await api(`/api/episodes/${state.episode.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(state.episode),
+      });
+
+      state.renderJob = { open: true, state: 'running', percent: 3, stepLabel: 'กำลังเริ่มกระบวนการเรนเดอร์ 1080p...' };
+      renderApp();
+
+      await api(`/api/episodes/${state.episode.id}/render`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ renderMode: state.renderMode }),
+      });
+
+      clearInterval(state.renderPollTimer);
+      state.renderPollTimer = setInterval(async () => {
+        try {
+          const st = await api(`/api/episodes/${state.episode.id}/render-status`);
+          state.renderJob = { open: true, ...st.status };
+          if (st.status.state === 'done' || st.status.state === 'error') {
+            clearInterval(state.renderPollTimer);
+            if (st.status.state === 'done') {
+              state.episode.hasOutput = true;
+            }
+          }
+          renderApp();
+        } catch {
+          clearInterval(state.renderPollTimer);
+        }
+      }, 900);
+    } catch (err) {
+      if (err.data?.code === 'NUMBER_AUDIT_REQUIRED') {
+        state.leftTab = 'audit';
+        state.renderJob.open = false;
+        renderApp();
+      }
+      showToast(err.message);
+    }
+  });
+
+  bindLeftRailEvents();
+
+  // Timeline scene selection
+  document.querySelectorAll('.tl-seg').forEach(el => {
+    el.addEventListener('click', () => {
+      const id = el.dataset.sceneId;
+      const sc = state.episode.scenes.find(s => s.id === id);
+      if (!sc) return;
+      state.selectedSceneId = id;
+      state.currentTime = sc.start;
+      if (state.audioEl.src) state.audioEl.currentTime = sc.start;
+      renderStudioOnlySceneSelection();
+    });
+  });
+
+  document.getElementById('dupSceneBtn')?.addEventListener('click', () => {
+    const sc = getSelectedScene();
+    if (!sc) return;
+    const idx = state.episode.scenes.findIndex(s => s.id === sc.id);
+    const copy = structuredClone(sc);
+    copy.id = 'sc_' + Date.now().toString(36);
+    copy.start = sc.end;
+    copy.end = sc.end + Math.max(4, sc.end - sc.start);
+    state.episode.scenes.splice(idx + 1, 0, copy);
+    state.selectedSceneId = copy.id;
+    scheduleAutoSave();
+    renderApp();
+  });
+
+  document.getElementById('delSceneBtn')?.addEventListener('click', () => {
+    if (state.episode.scenes.length <= 1) return;
+    const idx = state.episode.scenes.findIndex(s => s.id === state.selectedSceneId);
+    if (idx !== -1) {
+      state.episode.scenes.splice(idx, 1);
+      state.selectedSceneId = state.episode.scenes[Math.max(0, idx - 1)].id;
+      scheduleAutoSave();
+      renderApp();
+    }
+  });
+
+  // Transport controls & waveform seek
+  document.getElementById('playPauseBtn')?.addEventListener('click', () => {
+    if (!state.audioEl.src) return showToast('ไม่มีไฟล์เสียงใน Episode นี้');
+    if (state.isPlaying) {
+      state.audioEl.pause();
+    } else {
+      state.audioEl.play().catch(() => {});
+    }
+  });
+
+  document.getElementById('replayMotionBtn')?.addEventListener('click', () => {
+    const frame = document.getElementById('previewIframe');
+    if (frame?.contentWindow?.__replayMotion) {
+      frame.contentWindow.__replayMotion();
+    } else {
+      updatePreviewIframe(true);
+    }
+  });
+
+  document.getElementById('prevSceneBtn')?.addEventListener('click', () => {
+    const idx = state.episode.scenes.findIndex(s => s.id === state.selectedSceneId);
+    if (idx > 0) {
+      const prev = state.episode.scenes[idx - 1];
+      state.selectedSceneId = prev.id;
+      state.currentTime = prev.start;
+      if (state.audioEl.src) state.audioEl.currentTime = prev.start;
+      renderStudioOnlySceneSelection();
+    }
+  });
+
+  document.getElementById('nextSceneBtn')?.addEventListener('click', () => {
+    const idx = state.episode.scenes.findIndex(s => s.id === state.selectedSceneId);
+    if (idx < state.episode.scenes.length - 1) {
+      const next = state.episode.scenes[idx + 1];
+      state.selectedSceneId = next.id;
+      state.currentTime = next.start;
+      if (state.audioEl.src) state.audioEl.currentTime = next.start;
+      renderStudioOnlySceneSelection();
+    }
+  });
+
+  document.getElementById('introOutroCb')?.addEventListener('change', (e) => {
+    state.episode.useShowIntroOutro = e.target.checked;
+    scheduleAutoSave();
+  });
+
+  document.getElementById('waveformWrap')?.addEventListener('click', (e) => {
+    const wrap = e.currentTarget;
+    const rect = wrap.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const sec = ratio * (state.episode.duration || 60);
+    state.currentTime = sec;
+    if (state.audioEl.src) state.audioEl.currentTime = sec;
+    const match = state.episode.scenes.find(s => sec >= s.start && sec <= s.end);
+    if (match && match.id !== state.selectedSceneId) {
+      state.selectedSceneId = match.id;
+      renderStudioOnlySceneSelection();
+    } else {
+      const ph = document.getElementById('playheadLine');
+      if (ph) ph.style.left = `${ratio * 100}%`;
+    }
+  });
+
+  bindInspectorEvents();
+}
+
+function renderApp() {
+  const html = (state.view === 'starter' ? renderStarterView() : renderStudioView()) + renderModals();
+  appEl.innerHTML = html;
+  bindGlobalEvents();
+  if (state.view === 'studio') {
+    requestAnimationFrame(() => {
+      drawWaveform();
+      updatePreviewIframe(true);
+    });
+  }
+}
+
+window.addEventListener('resize', () => {
+  if (state.view === 'studio') {
+    drawWaveform();
+    const frame = document.getElementById('previewIframe');
+    const outer = document.getElementById('previewFrameOuter');
+    if (frame && outer) frame.style.transform = `scale(${outer.clientWidth / 1920})`;
+  }
+});
+
+async function init() {
+  setupAudioListeners();
+  try {
+    const [health, tplRes, epRes, setRes] = await Promise.all([
+      api('/api/health'),
+      api('/api/templates'),
+      api('/api/episodes'),
+      api('/api/settings'),
+    ]);
+    state.health = health;
+    state.templates = tplRes.templates || [];
+    state.episodesList = epRes.episodes || [];
+    state.settings = setRes;
+  } catch (err) {
+    showToast(`โหลดข้อมูลเริ่มต้นไม่สำเร็จ: ${err.message}`);
+  }
+  renderApp();
+}
+
+init();
