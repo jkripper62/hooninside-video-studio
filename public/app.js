@@ -25,8 +25,8 @@ const state = {
   selectedSceneId: null,
   leftTab: 'scenes', // 'scenes' | 'audit' | 'subtitles'
   renderMode: 'motion', // 'motion' | 'fast'
-  settings: { provider: 'gemini', hasApiKey: false, maskedKey: '', model: 'gemini-3.8-flash', baseUrl: '', providers: [], providerKeyStatus: {} },
-  settingsDraft: { provider: 'gemini', model: 'gemini-3.8-flash', customModel: '', baseUrl: '', apiKey: '' },
+  settings: { provider: 'gemini', hasApiKey: false, maskedKey: '', model: 'gemini-3.8-flash', baseUrl: '', providers: [], providerKeyStatus: {}, magnific: { hasKey: false, maskedKey: '', defaultModel: 'kling-v3-std', baseUrl: 'https://api.magnific.com', models: [] } },
+  settingsDraft: { provider: 'gemini', model: 'gemini-3.8-flash', customModel: '', baseUrl: '', apiKey: '', magnificApiKey: '', magnificModel: 'kling-v3-std' },
   health: { ffmpegReady: true, browserReady: true },
 
   // Starter form
@@ -37,11 +37,15 @@ const state = {
   analyzing: false,
   analyzeStepText: '',
 
-  // Scoped AI Edit & Visual Generator
+  // Scoped AI Edit & Visual/Video Generator
   aiPrompt: '',
   aiEditing: false,
   visualHint: '',
   visualGenerating: false,
+  videoModelId: 'kling-v3-std',
+  videoDuration: 5,
+  videoJobStatus: null,
+  videoPollTimer: null,
   sceneUndoMap: {}, // sceneId -> previous scene snapshot
 
   // Audio playback
@@ -958,27 +962,63 @@ function renderInspectorHtml() {
       </div>
     </section>
 
-    <!-- NEWS INSERT & AI STORY VISUAL -->
+    <!-- NEWS INSERT, AI STORY IMAGE & MAGNIFIC AI VIDEO -->
     <section class="insp-section">
       <div class="insp-title">
-        <div class="insp-title-left">${icon('image', 15)} <span>ภาพเล่าเรื่อง / แทรกรูปข่าว</span></div>
-        ${ni.url ? `<button id="clearNewsImgBtn" class="btn btn-sm btn-ghost">ลบรูป</button>` : ''}
+        <div class="insp-title-left">${icon('film', 15)} <span>วิดีโอ AI / ภาพเล่าเรื่อง / รูปข่าว</span></div>
+        <div style="display:flex; gap:4px;">
+          ${sc.videoClip?.url ? `<button id="clearSceneVideoBtn" class="btn btn-sm btn-ghost">ลบคลิป</button>` : ''}
+          ${ni.url ? `<button id="clearNewsImgBtn" class="btn btn-sm btn-ghost">ลบรูป</button>` : ''}
+        </div>
       </div>
-      ${ni.url ? `<img src="${escHtml(ni.url)}" class="ni-thumb" alt="News Insert Preview" />` : ''}
+
+      ${sc.videoClip?.url ? `<div class="pill pill-ok" style="width:100%; justify-content:space-between;"><span>แนบคลิปวิดีโอแล้ว (${escHtml(sc.videoClip.modelId || 'mp4')})</span><span>พร้อมซ้อนกราฟิก</span></div>` : ''}
+      ${ni.url && !sc.videoClip?.url ? `<img src="${escHtml(ni.url)}" class="ni-thumb" alt="News Insert Preview" />` : ''}
 
       <div>
-        <label class="field-label">สไตล์ภาพเล่าเรื่อง (AI Visual Story)</label>
+        <label class="field-label">สไตล์ภาพ / วิดีโอเล่าเรื่อง</label>
         <select id="scArtStyleSelect" class="select">
           ${ART_STYLES.map(a => `<option value="${escHtml(a.id)}" ${(sc.artStyle || 'cinematic_editorial') === a.id ? 'selected' : ''}>${escHtml(a.name)}</option>`).join('')}
         </select>
       </div>
-      <input id="visualHintInput" class="input" placeholder="ระบุฉากที่อยากได้ (เว้นว่างให้ AI คิดจากเนื้อหาซีน)" value="${escHtml(state.visualHint || '')}" />
+      <input id="visualHintInput" class="input" placeholder="ระบุฉากที่อยากให้ AI เจน (เว้นว่างให้คิดจากเนื้อหาซีน)" value="${escHtml(state.visualHint || '')}" />
+
+      <!-- Magnific AI Video Controls -->
+      <div style="padding:10px; border:1px solid var(--border); border-radius:10px; background:var(--bg-app); display:flex; flex-direction:column; gap:7px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span style="font-size:12px; font-weight:700; color:var(--ink-primary);">Magnific AI Video (Kling 3 / WAN 2.6 / Runway)</span>
+          <span class="pill ${state.settings.magnific?.hasKey ? 'pill-ok' : 'pill-warn'}" style="height:20px; font-size:10px;">
+            ${state.settings.magnific?.hasKey ? 'พร้อมใช้' : 'ใส่ Key ในตั้งค่า'}
+          </span>
+        </div>
+        <div style="display:grid; grid-template-columns: 1fr 76px; gap:6px;">
+          <select id="magModelSelect" class="select" style="font-size:12px;">
+            ${(state.settings.magnific?.models || [{ id: 'kling-v3-std', name: 'Kling 3 Standard' }]).map(m => `<option value="${escHtml(m.id)}" ${(state.videoModelId || state.settings.magnific?.defaultModel) === m.id ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}
+          </select>
+          <select id="magDurSelect" class="select tabular" style="font-size:12px;">
+            <option value="5" ${Number(state.videoDuration) === 5 ? 'selected' : ''}>5 วิ</option>
+            <option value="10" ${Number(state.videoDuration) === 10 ? 'selected' : ''}>10 วิ</option>
+            <option value="15" ${Number(state.videoDuration) === 15 ? 'selected' : ''}>15 วิ</option>
+          </select>
+        </div>
+        ${state.videoJobStatus && ['submitting', 'polling', 'downloading'].includes(state.videoJobStatus.state) ? `<div style="font-size:12px; color:var(--accent); font-weight:600;">${escHtml(state.videoJobStatus.stepLabel)}</div>` : ''}
+        <div style="display:grid; grid-template-columns: 1fr auto; gap:6px;">
+          <button id="genMagnificVideoBtn" class="btn btn-sm btn-primary" ${state.videoJobStatus && ['submitting', 'polling', 'downloading'].includes(state.videoJobStatus.state) ? 'disabled' : ''}>
+            ${icon('film', 13)} <span>${state.videoJobStatus && ['submitting', 'polling', 'downloading'].includes(state.videoJobStatus.state) ? 'กำลังเจนวิดีโอ...' : 'AI เจนวิดีโอฉากนี้'}</span>
+          </button>
+          <label class="btn btn-sm" style="cursor:pointer;" title="อัปโหลดคลิป B-roll .mp4 จากเครื่อง">
+            ${icon('upload_audio', 13)} <span>อัปโหลด .mp4</span>
+            <input id="sceneVideoFileInput" type="file" accept="video/mp4" class="hidden" />
+          </label>
+        </div>
+      </div>
+
       <div style="display:grid; grid-template-columns: 1fr 1fr; gap:6px;">
         <button id="genStoryVisualBtn" class="btn btn-sm btn-soft-orange" ${state.visualGenerating ? 'disabled' : ''}>
-          ${icon('sparkles', 13)} <span>${state.visualGenerating ? 'กำลังเจนภาพ...' : 'AI เจนภาพฉากนี้'}</span>
+          ${icon('sparkles', 13)} <span>${state.visualGenerating ? 'กำลังเจนภาพ...' : 'AI เจนภาพนิ่ง'}</span>
         </button>
-        <button id="copyVisualPromptBtn" class="btn btn-sm" title="คัดลอก Prompt เจนภาพไปใช้ใน Midjourney / Kling / Gemini Web ฟรี">
-          ${icon('copy', 13)} <span>คัดลอก Prompt ภาพ</span>
+        <button id="copyVisualPromptBtn" class="btn btn-sm" title="คัดลอก Prompt เจนภาพ/วิดีโอ">
+          ${icon('copy', 13)} <span>คัดลอก Prompt</span>
         </button>
       </div>
 
@@ -1430,6 +1470,23 @@ function renderModals() {
               : 'ค่ายนี้รองรับการแก้เฉพาะซีน (Scoped AI Edit) และการสร้างจากสคริปต์ (ถ้าอัปโหลดเฉพาะไฟล์เสียง แนะนำ Gemini / OpenAI หรือโหมดหน้าต่าง AI)'}
           </div>
 
+          <div style="border-top:1px solid var(--border); padding-top:12px; display:flex; flex-direction:column; gap:8px;">
+            <div style="font-weight:700; font-size:13px; display:flex; align-items:center; justify-content:space-between;">
+              <span>Magnific Video Generation API (Kling 3 / WAN 2.6 / Runway / LTX)</span>
+              <span class="pill ${state.settings.magnific?.hasKey ? 'pill-ok' : ''}" style="height:22px; font-size:11px;">${state.settings.magnific?.hasKey ? 'เชื่อมต่อแล้ว' : 'ไม่บังคับ'}</span>
+            </div>
+            <div>
+              <label class="field-label">MAGNIFIC_API_KEY (x-magnific-api-key)</label>
+              <input id="settingsMagnificKeyInput" class="input" type="password" placeholder="${state.settings.magnific?.hasKey ? `คีย์ปัจจุบัน: ${escHtml(state.settings.magnific.maskedKey)} (เว้นว่างถ้าไม่เปลี่ยน)` : 'วาง Magnific API Key ที่นี่...'}" value="${escHtml(state.settingsDraft.magnificApiKey || '')}" />
+            </div>
+            <div>
+              <label class="field-label">โมเดลวิดีโอเริ่มต้น</label>
+              <select id="settingsMagnificModelSelect" class="select">
+                ${(state.settings.magnific?.models || []).map(m => `<option value="${escHtml(m.id)}" ${(state.settingsDraft.magnificModel || state.settings.magnific?.defaultModel) === m.id ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
           <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
             <button id="saveSettingsBtn" class="btn btn-primary">${icon('check', 15)} <span>บันทึกการตั้งค่า</span></button>
           </div>
@@ -1787,6 +1844,88 @@ function bindInspectorEvents() {
     }
   });
 
+  document.getElementById('magModelSelect')?.addEventListener('change', (e) => {
+    state.videoModelId = e.target.value;
+  });
+
+  document.getElementById('magDurSelect')?.addEventListener('change', (e) => {
+    state.videoDuration = Number(e.target.value) || 5;
+  });
+
+  document.getElementById('clearSceneVideoBtn')?.addEventListener('click', () => {
+    delete sc.videoClip;
+    scheduleAutoSave();
+    renderInspectorDom();
+    updatePreviewIframe(true);
+    showToast('ลบคลิปวิดีโอออกจากซีนแล้ว');
+  });
+
+  document.getElementById('sceneVideoFileInput')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('video', file);
+    try {
+      const res = await api(`/api/episodes/${state.episode.id}/scenes/${sc.id}/video-upload`, {
+        method: 'POST',
+        body: fd,
+      });
+      state.episode = res.episode;
+      renderApp();
+      showToast('แนบคลิปวิดีโอ .mp4 เข้าซีนแล้ว (เล่นพรีวิวสดได้เลย)');
+    } catch (err) {
+      showToast(`อัปโหลดวิดีโอไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
+  document.getElementById('genMagnificVideoBtn')?.addEventListener('click', async () => {
+    const epId = state.episode.id;
+    const scId = sc.id;
+    state.videoJobStatus = { state: 'submitting', stepLabel: 'กำลังส่งคำสั่งไปยัง Magnific API...' };
+    renderInspectorDom();
+    try {
+      const startRes = await api(`/api/episodes/${epId}/scenes/${scId}/generate-video`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelId: state.videoModelId || state.settings.magnific?.defaultModel || 'kling-v3-std',
+          duration: state.videoDuration || 5,
+          customHint: state.visualHint,
+          useStartImage: Boolean(sc.newsInsert?.url),
+        }),
+      });
+      state.videoJobStatus = { state: 'polling', stepLabel: `เริ่มเจนวิดีโอแล้ว (${startRes.modelId}) กำลังรอผลลัพธ์...` };
+      renderInspectorDom();
+
+      clearInterval(state.videoPollTimer);
+      state.videoPollTimer = setInterval(async () => {
+        try {
+          const stRes = await api(`/api/episodes/${epId}/scenes/${scId}/video-status`);
+          state.videoJobStatus = stRes.status;
+          if (stRes.status.state === 'done') {
+            clearInterval(state.videoPollTimer);
+            const epRes = await api(`/api/episodes/${epId}`);
+            state.episode = epRes.episode;
+            renderApp();
+            showToast(stRes.status.stepLabel || 'เจนวิดีโอสำเร็จแล้ว!');
+          } else if (stRes.status.state === 'error') {
+            clearInterval(state.videoPollTimer);
+            renderInspectorDom();
+            showToast(stRes.status.error || 'เจนวิดีโอไม่สำเร็จ');
+          } else {
+            renderInspectorDom();
+          }
+        } catch {
+          clearInterval(state.videoPollTimer);
+        }
+      }, 4000);
+    } catch (err) {
+      state.videoJobStatus = null;
+      renderInspectorDom();
+      showToast(err.message);
+    }
+  });
+
   document.getElementById('genStoryVisualBtn')?.addEventListener('click', async () => {
     state.visualGenerating = true;
     renderInspectorDom();
@@ -2021,6 +2160,8 @@ function bindGlobalEvents() {
       customModel: state.settings.model || '',
       baseUrl: state.settings.baseUrl || '',
       apiKey: '',
+      magnificApiKey: '',
+      magnificModel: state.settings.magnific?.defaultModel || 'kling-v3-std',
     };
     state.showSettings = true;
     renderApp();
@@ -2057,6 +2198,12 @@ function bindGlobalEvents() {
   document.getElementById('settingsKeyInput')?.addEventListener('input', (e) => {
     state.settingsDraft.apiKey = e.target.value;
   });
+  document.getElementById('settingsMagnificKeyInput')?.addEventListener('input', (e) => {
+    state.settingsDraft.magnificApiKey = e.target.value;
+  });
+  document.getElementById('settingsMagnificModelSelect')?.addEventListener('change', (e) => {
+    state.settingsDraft.magnificModel = e.target.value;
+  });
   document.getElementById('saveSettingsBtn')?.addEventListener('click', async () => {
     const provider = state.settingsDraft.provider || 'gemini';
     const rawModel = state.settingsDraft.model === '__custom__'
@@ -2064,13 +2211,16 @@ function bindGlobalEvents() {
       : (state.settingsDraft.model || '').trim();
     const apiKey = state.settingsDraft.apiKey || '';
     const baseUrl = state.settingsDraft.baseUrl || '';
+    const magnificApiKey = state.settingsDraft.magnificApiKey || '';
+    const magnificModel = state.settingsDraft.magnificModel || 'kling-v3-std';
     try {
       const res = await api('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider, apiKey, model: rawModel, baseUrl }),
+        body: JSON.stringify({ provider, apiKey, model: rawModel, baseUrl, magnificApiKey, magnificModel }),
       });
       state.settings = res;
+      state.videoModelId = res.magnific?.defaultModel || 'kling-v3-std';
       state.showSettings = false;
       renderApp();
       showToast(`บันทึกการตั้งค่า ${res.provider.toUpperCase()} (${res.model}) แล้ว`);

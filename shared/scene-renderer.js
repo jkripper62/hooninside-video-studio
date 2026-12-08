@@ -172,7 +172,7 @@ function countAttr(finalValue, delay = 0.15) {
   return `data-anim="count-up" data-final="${escHtml(finalValue)}" data-delay="${delay}"`;
 }
 
-function renderLayoutBody(scene, data, episode, { newsImageSrc, sponsorLogos }) {
+function renderLayoutBody(scene, data, episode, { newsImageSrc, sponsorLogos, transparentVideoOverlay = false }) {
   const layout = scene.layout || 'opening_title';
   const d = data || {};
 
@@ -626,20 +626,27 @@ function renderLayoutBody(scene, data, episode, { newsImageSrc, sponsorLogos }) 
 
   if (layout === 'story_scene') {
     const ni = scene.newsInsert || {};
+    const vc = scene.videoClip || {};
+    const hasVideo = Boolean(vc.url);
     const hasImg = Boolean(newsImageSrc);
     const ht = tone(d.highlightTone || 'gold');
-    return `
-      <div style="position:relative; width:100%; height:100%; border-radius:24px; overflow:hidden; border:1px solid rgba(255,255,255,0.16); background:#0B1220; box-shadow:0 24px 60px rgba(0,0,0,0.5);">
-        ${hasImg
+    const bgMedia = transparentVideoOverlay && hasVideo
+      ? '' // alpha-transparent window so FFmpeg composites real AI MP4 underneath!
+      : hasVideo
+        ? `<video src="${escHtml(vc.url)}" autoplay loop muted playsinline style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover;"></video>`
+        : hasImg
           ? `<img data-anim="news-photo" data-delay="0.02" src="${escHtml(newsImageSrc)}" alt="Story Visual" style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover;"/>`
           : `<div style="position:absolute; inset:0; background:radial-gradient(circle at 68% 35%, rgba(255,255,255,0.12), transparent 55%), linear-gradient(135deg, rgba(15,23,42,0.85), rgba(7,10,18,0.95)); display:flex; align-items:center; justify-content:center;">
                <div style="text-align:center; opacity:0.65;">
                  ${broadcastIcon('sparkles', '#FBBF24', 64)}
-                 <div style="font-family:'Prompt',sans-serif; font-size:26px; font-weight:700; color:#FDE68A; margin-top:12px;">กด "เจนภาพเล่าเรื่อง" หรืออัปโหลดภาพในแผงด้านขวา</div>
+                 <div style="font-family:'Prompt',sans-serif; font-size:26px; font-weight:700; color:#FDE68A; margin-top:12px;">กด "AI เจนวิดีโอ" / "เจนภาพ" หรืออัปโหลดสื่อในแผงขวา</div>
                </div>
-             </div>`}
+             </div>`;
+    return `
+      <div style="position:relative; width:100%; height:100%; border-radius:24px; overflow:hidden; border:1px solid rgba(255,255,255,0.18); background:${transparentVideoOverlay && hasVideo ? 'transparent' : '#0B1220'}; box-shadow:0 24px 60px rgba(0,0,0,0.45);">
+        ${bgMedia}
         <!-- Cinematic bottom-left narrative gradient scrim -->
-        <div style="position:absolute; inset:0; background:linear-gradient(180deg, rgba(6,10,18,0.12) 0%, rgba(6,10,18,0.35) 45%, rgba(6,10,18,0.92) 100%);"></div>
+        <div style="position:absolute; inset:0; background:linear-gradient(180deg, rgba(6,10,18,0.08) 0%, rgba(6,10,18,0.28) 48%, rgba(6,10,18,0.88) 100%);"></div>
 
         ${d.highlightValue ? `
           <div data-anim="card-stagger" data-index="0" data-delay="0.22" style="position:absolute; top:36px; right:36px; background:rgba(10,15,26,0.84); border:1px solid ${ht.border}; border-radius:20px; padding:22px 32px; text-align:right; backdrop-filter:blur(12px);">
@@ -654,7 +661,7 @@ function renderLayoutBody(scene, data, episode, { newsImageSrc, sponsorLogos }) 
           ${d.subtitle ? `<p data-anim="fade-up" data-delay="0.26" style="font-size:28px; color:#E2E8F0; line-height:1.45; max-width:1180px; text-shadow:0 2px 12px rgba(0,0,0,0.7);">${escHtml(d.subtitle)}</p>` : ''}
         </div>
 
-        ${ni.credit ? `<div style="position:absolute; right:28px; bottom:24px; background:rgba(10,15,26,0.78); color:#CBD5E1; padding:6px 14px; border-radius:8px; font-size:17px; border:1px solid rgba(255,255,255,0.14);">ภาพ: ${escHtml(ni.credit)}</div>` : ''}
+        ${ni.credit ? `<div style="position:absolute; right:28px; bottom:24px; background:rgba(10,15,26,0.78); color:#CBD5E1; padding:6px 14px; border-radius:8px; font-size:17px; border:1px solid rgba(255,255,255,0.14);">ที่มา: ${escHtml(ni.credit)}</div>` : ''}
       </div>`;
   }
 
@@ -694,6 +701,7 @@ export function renderSceneHtml(scene, episode, options = {}) {
     newsImageSrc = '',
     subtitlePreviewText = '',
     template = null,
+    transparentVideoOverlay = false,
   } = options;
 
   const tpl = template || {};
@@ -795,7 +803,7 @@ export function renderSceneHtml(scene, episode, options = {}) {
            <div class="progress-track"><div class="progress-fill"></div></div>
          </div>`;
 
-  const bodyHtml = renderLayoutBody(scene, scene.data, episode, { newsImageSrc, sponsorLogos: resolvedLogos });
+  const bodyHtml = renderLayoutBody(scene, scene.data, episode, { newsImageSrc, sponsorLogos: resolvedLogos, transparentVideoOverlay });
   const subHtml = subtitlePreviewText
     ? `<div class="sub-preview-wrap"><div class="sub-preview-box">${escHtml(subtitlePreviewText)}</div></div>`
     : '';
@@ -811,13 +819,13 @@ export function renderSceneHtml(scene, episode, options = {}) {
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     width: 1920px; height: 1080px; overflow: hidden;
-    background: ${bgBase}; color: #F8FAFC;
+    background: ${transparentVideoOverlay ? 'transparent' : bgBase}; color: #F8FAFC;
     font-family: 'IBM Plex Sans Thai', 'DB Helvethaica X', 'Tahoma', sans-serif;
     -webkit-font-smoothing: antialiased;
   }
   .canvas {
     position: relative; width: 1920px; height: 1080px;
-    background: radial-gradient(ellipse 110% 80% at 75% 20%, ${bgGlow} 0%, ${bgBase} 58%, #06090F 100%);
+    background: ${transparentVideoOverlay ? 'transparent' : `radial-gradient(ellipse 110% 80% at 75% 20%, ${bgGlow} 0%, ${bgBase} 58%, #06090F 100%)`};
     overflow: hidden;
   }
   .bg-art { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
@@ -925,8 +933,7 @@ export function renderSceneHtml(scene, episode, options = {}) {
 </head>
 <body>
   <div class="canvas">
-    <div class="bg-art">${renderBackdropSvg(backdropId)}</div>
-    <div class="bg-grid"></div>
+    ${transparentVideoOverlay ? '' : `<div class="bg-art">${renderBackdropSvg(backdropId)}</div><div class="bg-grid"></div>`}
     ${brandBlockHtml}
     ${topWebsiteHtml}
     ${sponsorHtml}

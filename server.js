@@ -33,6 +33,13 @@ import {
   generateSceneIllustration,
 } from './lib/gemini-agent.js';
 import { renderEpisodeMp4, getRenderStatus } from './lib/renderer.js';
+import {
+  MAGNIFIC_VIDEO_MODELS,
+  getMagnificConfig,
+  getVideoJobStatus,
+  buildMagnificVideoPrompt,
+  startMagnificVideoJob,
+} from './lib/magnific-video.js';
 
 const ROOT = process.cwd();
 const ENV_LOCAL = path.join(ROOT, '.env.local');
@@ -98,6 +105,7 @@ function buildSettingsPayload() {
     const val = process.env[p.envKey] || '';
     providerKeyStatus[p.id] = { hasKey: Boolean(val), maskedKey: maskKey(val) };
   }
+  const magCfg = getMagnificConfig();
   return {
     provider: cfg.provider,
     model: cfg.model,
@@ -106,6 +114,13 @@ function buildSettingsPayload() {
     maskedKey: maskKey(cfg.apiKey),
     providers: AI_PROVIDERS,
     providerKeyStatus,
+    magnific: {
+      hasKey: magCfg.hasKey,
+      maskedKey: maskKey(magCfg.apiKey),
+      defaultModel: magCfg.defaultModel,
+      baseUrl: magCfg.baseUrl,
+      models: MAGNIFIC_VIDEO_MODELS,
+    },
   };
 }
 
@@ -209,28 +224,43 @@ app.get('/api/settings', (_req, res) => {
 });
 
 app.post('/api/settings', (req, res) => {
-  const { provider, apiKey, model, baseUrl } = req.body || {};
+  const { provider, apiKey, model, baseUrl, magnificApiKey, magnificModel, magnificBaseUrl } = req.body || {};
   const existing = readEnvLocalObj();
 
-  const targetProvider = AI_PROVIDERS.find(p => p.id === provider) || AI_PROVIDERS.find(p => p.id === (process.env.AI_PROVIDER || 'gemini')) || AI_PROVIDERS[0];
-  existing.AI_PROVIDER = targetProvider.id;
-  process.env.AI_PROVIDER = targetProvider.id;
+  if (provider) {
+    const targetProvider = AI_PROVIDERS.find(p => p.id === provider) || AI_PROVIDERS.find(p => p.id === (process.env.AI_PROVIDER || 'gemini')) || AI_PROVIDERS[0];
+    existing.AI_PROVIDER = targetProvider.id;
+    process.env.AI_PROVIDER = targetProvider.id;
 
-  if (typeof apiKey === 'string' && apiKey.trim()) {
-    existing[targetProvider.envKey] = apiKey.trim();
-    process.env[targetProvider.envKey] = apiKey.trim();
-  }
-  if (typeof model === 'string' && model.trim()) {
-    existing.AI_MODEL = model.trim();
-    process.env.AI_MODEL = model.trim();
-    if (targetProvider.id === 'gemini') {
-      existing.GEMINI_MODEL = model.trim();
-      process.env.GEMINI_MODEL = model.trim();
+    if (typeof apiKey === 'string' && apiKey.trim()) {
+      existing[targetProvider.envKey] = apiKey.trim();
+      process.env[targetProvider.envKey] = apiKey.trim();
+    }
+    if (typeof model === 'string' && model.trim()) {
+      existing.AI_MODEL = model.trim();
+      process.env.AI_MODEL = model.trim();
+      if (targetProvider.id === 'gemini') {
+        existing.GEMINI_MODEL = model.trim();
+        process.env.GEMINI_MODEL = model.trim();
+      }
+    }
+    if (typeof baseUrl === 'string') {
+      existing.AI_BASE_URL = baseUrl.trim();
+      process.env.AI_BASE_URL = baseUrl.trim();
     }
   }
-  if (typeof baseUrl === 'string') {
-    existing.AI_BASE_URL = baseUrl.trim();
-    process.env.AI_BASE_URL = baseUrl.trim();
+
+  if (typeof magnificApiKey === 'string' && magnificApiKey.trim()) {
+    existing.MAGNIFIC_API_KEY = magnificApiKey.trim();
+    process.env.MAGNIFIC_API_KEY = magnificApiKey.trim();
+  }
+  if (typeof magnificModel === 'string' && magnificModel.trim()) {
+    existing.MAGNIFIC_VIDEO_MODEL = magnificModel.trim();
+    process.env.MAGNIFIC_VIDEO_MODEL = magnificModel.trim();
+  }
+  if (typeof magnificBaseUrl === 'string' && magnificBaseUrl.trim()) {
+    existing.MAGNIFIC_BASE_URL = magnificBaseUrl.trim();
+    process.env.MAGNIFIC_BASE_URL = magnificBaseUrl.trim();
   }
 
   existing.PORT = existing.PORT || String(PORT);
@@ -538,6 +568,98 @@ app.post('/api/episodes/:id/scenes/:sceneId/generate-visual', async (req, res) =
     const saved = saveEpisode(ep);
     res.json({ episode: saved, prompt, meta: genMeta });
   } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// === Magnific AI Video Generation (Kling 3 / WAN 2.6 / Runway Gen 4.5 / LTX 2.0) ===
+app.post('/api/episodes/:id/scenes/:sceneId/generate-video', async (req, res) => {
+  try {
+    const ep = loadEpisode(req.params.id);
+    if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+    const sc = (ep.scenes || []).find(s => s.id === req.params.sceneId);
+    if (!sc) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
+
+    const { modelId, duration, customHint, useStartImage } = req.body || {};
+    const templates = loadShowTemplates();
+    const tpl = templates.find(t => t.id === ep.templateId) || templates[0];
+    const prompt = buildMagnificVideoPrompt({
+      scene: sc,
+      moodId: sc.mood || ep.mood || 'auto',
+      artStyleId: sc.artStyle || 'cinematic_editorial',
+      customHint: String(customHint || '').trim(),
+    });
+
+    let startImageDataUri = '';
+    if (useStartImage && sc.newsInsert?.url) {
+      const localImg = path.join(getEpisodeDir(ep.id), 'inserts', path.basename(sc.newsInsert.url));
+      if (fs.existsSync(localImg)) {
+        const ext = path.extname(localImg).toLowerCase();
+        const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
+        startImageDataUri = `data:${mime};base64,${fs.readFileSync(localImg).toString('base64')}`;
+      }
+    }
+
+    const vidName = `${sc.id}_ai_${Date.now()}.mp4`;
+    const destPath = path.join(getEpisodeDir(ep.id), 'videos', vidName);
+
+    const started = await startMagnificVideoJob({
+      episodeId: ep.id,
+      scene: sc,
+      modelId: modelId || getMagnificConfig().defaultModel,
+      duration: Number(duration || 5),
+      aspectRatio: tpl?.aspectRatio || '16:9',
+      prompt,
+      startImageDataUri,
+      destFilePath: destPath,
+      onComplete: async ({ taskId, modelId: usedModel }) => {
+        const latest = loadEpisode(ep.id);
+        if (!latest) return;
+        const idx = (latest.scenes || []).findIndex(s => s.id === sc.id);
+        if (idx === -1) return;
+        latest.scenes[idx].videoClip = {
+          url: `/media/${ep.id}/videos/${vidName}`,
+          modelId: usedModel,
+          taskId,
+          prompt,
+        };
+        latest.scenes[idx].layout = 'story_scene';
+        saveEpisode(latest);
+      },
+    });
+
+    res.json({ ...started, prompt });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/episodes/:id/scenes/:sceneId/video-status', (req, res) => {
+  res.json({ status: getVideoJobStatus(req.params.id, req.params.sceneId) });
+});
+
+app.post('/api/episodes/:id/scenes/:sceneId/video-upload', upload.single('video'), (req, res) => {
+  try {
+    const ep = loadEpisode(req.params.id);
+    if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+    const idx = (ep.scenes || []).findIndex(s => s.id === req.params.sceneId);
+    if (idx === -1) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
+    if (!req.file) return res.status(400).json({ error: 'กรุณาเลือกไฟล์วิดีโอ (.mp4)' });
+
+    const vidName = `${req.params.sceneId}_up_${Date.now()}.mp4`;
+    const videosDir = path.join(getEpisodeDir(ep.id), 'videos');
+    fs.mkdirSync(videosDir, { recursive: true });
+    fs.renameSync(req.file.path, path.join(videosDir, vidName));
+
+    ep.scenes[idx].videoClip = {
+      url: `/media/${ep.id}/videos/${vidName}`,
+      modelId: 'uploaded',
+    };
+    ep.scenes[idx].layout = 'story_scene';
+    const saved = saveEpisode(ep);
+    res.json({ episode: saved });
+  } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch {} }
     res.status(500).json({ error: err.message });
   }
 });
