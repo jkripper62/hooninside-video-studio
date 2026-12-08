@@ -66,13 +66,17 @@ const ALLOWED_ORIGINS = new Set(
     .map(s => s.trim())
     .filter(Boolean)
 );
-app.use(cors({
-  origin(origin, cb) {
-    if (!origin) return cb(null, true);
-    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return cb(null, true);
-    if (ALLOWED_ORIGINS.has(origin)) return cb(null, true);
-    return cb(Object.assign(new Error('Origin not allowed by CORS'), { statusCode: 403 }));
-  },
+app.use(cors((req, cb) => {
+  const origin = req.headers.origin;
+  if (!origin) return cb(null, { origin: true });
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return cb(null, { origin: true });
+  if (ALLOWED_ORIGINS.has(origin)) return cb(null, { origin: true });
+  // Allow same-origin requests behind reverse proxies / Cloudflare Tunnel
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (host && (origin === `https://${host}` || origin === `http://${host}`)) {
+    return cb(null, { origin: true });
+  }
+  return cb(Object.assign(new Error('Origin not allowed by CORS'), { statusCode: 403 }));
 }));
 
 // Optional access token guard for remote/Cloudflare deployments (set STUDIO_ACCESS_TOKEN in .env.local)
