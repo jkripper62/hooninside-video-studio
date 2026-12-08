@@ -46,6 +46,20 @@ import {
   setLabJobStatus,
   startMagnificImageJob,
 } from './lib/magnific-image.js';
+import {
+  MOTION_TEMPLATES,
+  MOTION_THEMES,
+  TYPO_STYLES,
+  PROMPT_MOTION_RECIPES,
+} from './shared/motion-presets.js';
+import {
+  getMotionFilesDir,
+  readMotionHistory,
+  deleteMotionClip,
+  getMotionJobStatus,
+  generatePromptMotionCode,
+  startMotionRenderJob,
+} from './lib/motion-renderer.js';
 
 const ROOT = process.cwd();
 const ENV_LOCAL = path.join(ROOT, '.env.local');
@@ -71,7 +85,6 @@ app.use(cors((req, cb) => {
   if (!origin) return cb(null, { origin: true });
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return cb(null, { origin: true });
   if (ALLOWED_ORIGINS.has(origin)) return cb(null, { origin: true });
-  // Allow same-origin requests behind reverse proxies / Cloudflare Tunnel
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   if (host && (origin === `https://${host}` || origin === `http://${host}`)) {
     return cb(null, { origin: true });
@@ -119,6 +132,7 @@ const AI_LAB_FILES_DIR = path.join(AI_LAB_DIR, 'files');
 const AI_LAB_HISTORY_PATH = path.join(AI_LAB_DIR, 'history.json');
 fs.mkdirSync(AI_LAB_FILES_DIR, { recursive: true });
 app.use('/ai-lab-media', express.static(AI_LAB_FILES_DIR));
+app.use('/motion-media', express.static(getMotionFilesDir()));
 app.use(express.static(path.join(ROOT, 'public')));
 
 // Serve episode audio & News Insert images safely
@@ -1091,6 +1105,78 @@ app.delete('/api/ai-lab/items/:itemId', (req, res) => {
       try { fs.unlinkSync(full); } catch {}
     }
   }
+  res.json({ deleted: true });
+});
+
+// =========================================================================
+// Pro Motion Graphics Studio (10 Templates, Prompt-to-Motion, 30fps + Auto SFX)
+// =========================================================================
+app.get('/api/motion/catalog', (_req, res) => {
+  res.json({
+    templates: MOTION_TEMPLATES,
+    themes: MOTION_THEMES,
+    typoStyles: TYPO_STYLES,
+    recipes: PROMPT_MOTION_RECIPES,
+    clips: readMotionHistory(),
+  });
+});
+
+app.post('/api/motion/generate-code', async (req, res) => {
+  try {
+    const html = await generatePromptMotionCode(req.body || {});
+    res.json({ html });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/motion/render', async (req, res) => {
+  try {
+    const started = await startMotionRenderJob(req.body || {});
+    res.json(started);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/motion/jobs/:jobId', (req, res) => {
+  res.json({ status: getMotionJobStatus(req.params.jobId) });
+});
+
+app.post('/api/motion/attach-to-episode', (req, res) => {
+  try {
+    const { clipId, episodeId, sceneId } = req.body || {};
+    const clip = readMotionHistory().find(c => c.id === clipId);
+    if (!clip) return res.status(404).json({ error: 'ไม่พบคลิปโมชั่นนี้' });
+    const ep = loadEpisodeOrRespond(episodeId, res);
+    if (!ep) return;
+    const scenes = ep.scenes || [];
+    if (!scenes.length) return res.status(400).json({ error: 'Episode นี้ยังไม่มีซีน' });
+    const idx = sceneId ? scenes.findIndex(s => s.id === sceneId) : 0;
+    const targetIdx = idx >= 0 ? idx : 0;
+
+    const srcFile = path.join(getMotionFilesDir(), path.basename(clip.fileName));
+    if (!fs.existsSync(srcFile)) return res.status(404).json({ error: 'ไม่พบไฟล์คลิปโมชั่นบนดิสก์' });
+    const videosDir = path.join(getEpisodeDir(ep.id), 'videos');
+    fs.mkdirSync(videosDir, { recursive: true });
+    const destName = `${scenes[targetIdx].id}_motion_${Date.now()}${path.extname(clip.fileName)}`;
+    fs.copyFileSync(srcFile, path.join(videosDir, destName));
+
+    scenes[targetIdx].videoClip = {
+      url: `/media/${ep.id}/videos/${destName}`,
+      modelId: `motion:${clip.templateId}`,
+    };
+    scenes[targetIdx].layout = 'story_scene';
+    const saved = saveEpisode(ep);
+    res.json({ ok: true, episode: saved, sceneId: scenes[targetIdx].id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/motion/clips/:clipId', (req, res) => {
+  const ok = deleteMotionClip(req.params.clipId);
+  if (!ok) return res.status(404).json({ error: 'ไม่พบคลิปโมชั่นนี้' });
   res.json({ deleted: true });
 });
 
