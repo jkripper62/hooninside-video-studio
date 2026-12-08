@@ -21,7 +21,8 @@ const state = {
   selectedSceneId: null,
   leftTab: 'scenes', // 'scenes' | 'audit' | 'subtitles'
   renderMode: 'motion', // 'motion' | 'fast'
-  settings: { hasApiKey: false, maskedKey: '', model: 'gemini-2.5-flash' },
+  settings: { provider: 'gemini', hasApiKey: false, maskedKey: '', model: 'gemini-3.8-flash', baseUrl: '', providers: [], providerKeyStatus: {} },
+  settingsDraft: { provider: 'gemini', model: 'gemini-3.8-flash', customModel: '', baseUrl: '', apiKey: '' },
   health: { ffmpegReady: true, browserReady: true },
 
   // Starter form
@@ -405,7 +406,7 @@ function renderTopBar(isStarter = false) {
         <div class="topbar-group">
           <span class="pill ${state.settings.hasApiKey ? 'pill-ok' : 'pill-warn'}">
             ${icon(state.settings.hasApiKey ? 'check' : 'shield_alert', 14)}
-            <span>${state.settings.hasApiKey ? `Gemini พร้อม (${escHtml(state.settings.model)})` : 'ยังไม่ได้ใส่ API Key'}</span>
+            <span>${state.settings.hasApiKey ? `${escHtml(state.settings.provider || 'gemini').toUpperCase()} · ${escHtml(state.settings.model)}` : 'ยังไม่ได้ใส่ API Key'}</span>
           </span>
           <button id="openSettingsBtn" class="btn">
             ${icon('settings', 16)} <span>ตั้งค่า API</span>
@@ -964,26 +965,63 @@ function renderStudioView() {
 function renderModals() {
   let html = '';
   if (state.showSettings) {
+    const providers = state.settings.providers || [];
+    const curProvId = state.settingsDraft.provider || state.settings.provider || 'gemini';
+    const provMeta = providers.find(p => p.id === curProvId) || providers[0] || { id: 'gemini', name: 'Google Gemini', envKey: 'GEMINI_API_KEY', defaultModel: 'gemini-3.8-flash', models: [] };
+    const keyInfo = state.settings.providerKeyStatus?.[curProvId] || { hasKey: false, maskedKey: '' };
+    const modelList = provMeta.models || [];
+    const isPresetModel = modelList.some(m => m.id === state.settingsDraft.model);
+
     html += `
       <div class="modal-backdrop" id="settingsModalBackdrop">
-        <div class="modal-card" role="dialog" aria-modal="true">
+        <div class="modal-card" style="max-width:540px;" role="dialog" aria-modal="true">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <div style="font-weight:700; font-size:16px; display:flex; align-items:center; gap:8px;">
-              ${icon('settings', 18)} <span>ตั้งค่า Gemini API</span>
+              ${icon('settings', 18)} <span>ตั้งค่า AI Provider &amp; API Key</span>
             </div>
             <button id="closeSettingsBtn" class="btn btn-sm btn-ghost">ปิด</button>
           </div>
+
           <div>
-            <label class="field-label">Gemini API Key (เก็บเฉพาะในเครื่อง .env.local ไม่ขึ้น GitHub)</label>
-            <input id="settingsKeyInput" class="input" type="password" placeholder="${state.settings.hasApiKey ? `คีย์ปัจจุบัน: ${escHtml(state.settings.maskedKey)} (เว้นว่างถ้าไม่เปลี่ยน)` : 'AIza...'}" />
-          </div>
-          <div>
-            <label class="field-label">โมเดล AI</label>
-            <select id="settingsModelSelect" class="select">
-              <option value="gemini-2.5-flash" ${state.settings.model === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (เร็ว ประหยัด ~0.5 บาท/คลิป)</option>
-              <option value="gemini-2.5-pro" ${state.settings.model === 'gemini-2.5-pro' ? 'selected' : ''}>gemini-2.5-pro (วิเคราะห์ลึก ~2-3 บาท/คลิป)</option>
+            <label class="field-label">เลือกค่าย AI (AI Provider)</label>
+            <select id="settingsProviderSelect" class="select">
+              ${providers.map(p => `<option value="${escHtml(p.id)}" ${curProvId === p.id ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('')}
             </select>
           </div>
+
+          <div>
+            <label class="field-label">เลือกโมเดลแนะนำ</label>
+            <select id="settingsModelSelect" class="select">
+              ${modelList.map(m => `<option value="${escHtml(m.id)}" ${state.settingsDraft.model === m.id ? 'selected' : ''}>${escHtml(m.label)}</option>`).join('')}
+              <option value="__custom__" ${!isPresetModel ? 'selected' : ''}>กำหนดชื่อโมเดลเอง (Custom Model ID)...</option>
+            </select>
+          </div>
+
+          ${!isPresetModel ? `
+          <div>
+            <label class="field-label">ชื่อโมเดล (Custom Model ID)</label>
+            <input id="settingsCustomModelInput" class="input" type="text" placeholder="เช่น gemini-3.8-flash หรือ gpt-4.1" value="${escHtml(state.settingsDraft.customModel || state.settingsDraft.model || '')}" />
+          </div>
+          ` : ''}
+
+          ${(provMeta.requiresBaseUrl || curProvId === 'openrouter') ? `
+          <div>
+            <label class="field-label">API Base URL</label>
+            <input id="settingsBaseUrlInput" class="input" type="text" placeholder="${escHtml(provMeta.defaultBaseUrl || 'https://api.openai.com/v1')}" value="${escHtml(state.settingsDraft.baseUrl || provMeta.defaultBaseUrl || '')}" />
+          </div>
+          ` : ''}
+
+          <div>
+            <label class="field-label">${escHtml(provMeta.envKey)} ${curProvId === 'openai_compat' ? '(เว้นว่างได้สำหรับ Ollama ในเครื่อง)' : '(เก็บเฉพาะใน .env.local ไม่ขึ้น GitHub)'}</label>
+            <input id="settingsKeyInput" class="input" type="password" placeholder="${keyInfo.hasKey ? `คีย์ปัจจุบัน: ${escHtml(keyInfo.maskedKey)} (เว้นว่างถ้าไม่เปลี่ยน)` : 'วาง API Key ที่นี่...'}" value="${escHtml(state.settingsDraft.apiKey || '')}" />
+          </div>
+
+          <div style="font-size:12px; color:var(--ink-secondary); background:var(--bg-app); padding:9px 11px; border-radius:8px;">
+            ${provMeta.supportsAudio
+              ? 'รองรับการวิเคราะห์ไฟล์เสียงโดยตรง + สั่ง AI แก้เฉพาะซีนได้ครบทุกฟีเจอร์'
+              : 'ค่ายนี้รองรับการแก้เฉพาะซีน (Scoped AI Edit) และการสร้างจากสคริปต์ (ถ้าอัปโหลดเฉพาะไฟล์เสียง แนะนำ Gemini / OpenAI หรือโหมดหน้าต่าง AI)'}
+          </div>
+
           <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
             <button id="saveSettingsBtn" class="btn btn-primary">${icon('check', 15)} <span>บันทึกการตั้งค่า</span></button>
           </div>
@@ -1465,6 +1503,13 @@ function bindInspectorEvents() {
 function bindGlobalEvents() {
   // Modals
   document.getElementById('openSettingsBtn')?.addEventListener('click', () => {
+    state.settingsDraft = {
+      provider: state.settings.provider || 'gemini',
+      model: state.settings.model || 'gemini-3.8-flash',
+      customModel: state.settings.model || '',
+      baseUrl: state.settings.baseUrl || '',
+      apiKey: '',
+    };
     state.showSettings = true;
     renderApp();
   });
@@ -1472,19 +1517,51 @@ function bindGlobalEvents() {
     state.showSettings = false;
     renderApp();
   });
+  document.getElementById('settingsProviderSelect')?.addEventListener('change', (e) => {
+    const newProvId = e.target.value;
+    const pMeta = (state.settings.providers || []).find(p => p.id === newProvId);
+    state.settingsDraft.provider = newProvId;
+    state.settingsDraft.model = pMeta?.defaultModel || '';
+    state.settingsDraft.customModel = pMeta?.defaultModel || '';
+    state.settingsDraft.baseUrl = pMeta?.defaultBaseUrl || '';
+    state.settingsDraft.apiKey = '';
+    renderApp();
+  });
+  document.getElementById('settingsModelSelect')?.addEventListener('change', (e) => {
+    if (e.target.value === '__custom__') {
+      state.settingsDraft.model = '__custom__';
+      renderApp();
+    } else {
+      state.settingsDraft.model = e.target.value;
+      state.settingsDraft.customModel = e.target.value;
+    }
+  });
+  document.getElementById('settingsCustomModelInput')?.addEventListener('input', (e) => {
+    state.settingsDraft.customModel = e.target.value;
+  });
+  document.getElementById('settingsBaseUrlInput')?.addEventListener('input', (e) => {
+    state.settingsDraft.baseUrl = e.target.value;
+  });
+  document.getElementById('settingsKeyInput')?.addEventListener('input', (e) => {
+    state.settingsDraft.apiKey = e.target.value;
+  });
   document.getElementById('saveSettingsBtn')?.addEventListener('click', async () => {
-    const apiKey = document.getElementById('settingsKeyInput')?.value || '';
-    const model = document.getElementById('settingsModelSelect')?.value || 'gemini-2.5-flash';
+    const provider = state.settingsDraft.provider || 'gemini';
+    const rawModel = state.settingsDraft.model === '__custom__'
+      ? (state.settingsDraft.customModel || '').trim()
+      : (state.settingsDraft.model || '').trim();
+    const apiKey = state.settingsDraft.apiKey || '';
+    const baseUrl = state.settingsDraft.baseUrl || '';
     try {
       const res = await api('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey, model }),
+        body: JSON.stringify({ provider, apiKey, model: rawModel, baseUrl }),
       });
       state.settings = res;
       state.showSettings = false;
       renderApp();
-      showToast('บันทึกการตั้งค่า Gemini API แล้ว');
+      showToast(`บันทึกการตั้งค่า ${res.provider.toUpperCase()} (${res.model}) แล้ว`);
     } catch (err) {
       showToast(`บันทึกไม่สำเร็จ: ${err.message}`);
     }

@@ -18,6 +18,8 @@ import {
   getEpisodeDir,
 } from './lib/storage.js';
 import {
+  AI_PROVIDERS,
+  getActiveProviderConfig,
   analyzeAudioToEpisode,
   scopedAiEditScene,
   verifyFactsAgainstScript,
@@ -84,14 +86,34 @@ function readEnvLocalObj() {
   return obj;
 }
 
+function buildSettingsPayload() {
+  const cfg = getActiveProviderConfig();
+  const providerKeyStatus = {};
+  for (const p of AI_PROVIDERS) {
+    const val = process.env[p.envKey] || '';
+    providerKeyStatus[p.id] = { hasKey: Boolean(val), maskedKey: maskKey(val) };
+  }
+  return {
+    provider: cfg.provider,
+    model: cfg.model,
+    baseUrl: cfg.baseUrl,
+    hasApiKey: Boolean(cfg.apiKey) || cfg.provider === 'openai_compat',
+    maskedKey: maskKey(cfg.apiKey),
+    providers: AI_PROVIDERS,
+    providerKeyStatus,
+  };
+}
+
 app.get('/api/health', (_req, res) => {
   const tools = getToolPaths();
+  const s = buildSettingsPayload();
   res.json({
     ok: true,
     ffmpegReady: Boolean(tools.ffmpeg && tools.ffprobe),
     browserReady: Boolean(tools.browser),
-    hasApiKey: Boolean(process.env.GEMINI_API_KEY),
-    model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    provider: s.provider,
+    hasApiKey: s.hasApiKey,
+    model: s.model,
   });
 });
 
@@ -100,34 +122,38 @@ app.get('/api/templates', (_req, res) => {
 });
 
 app.get('/api/settings', (_req, res) => {
-  const key = process.env.GEMINI_API_KEY || '';
-  res.json({
-    hasApiKey: Boolean(key),
-    maskedKey: maskKey(key),
-    model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
-  });
+  res.json(buildSettingsPayload());
 });
 
 app.post('/api/settings', (req, res) => {
-  const { apiKey, model } = req.body || {};
+  const { provider, apiKey, model, baseUrl } = req.body || {};
   const existing = readEnvLocalObj();
+
+  const targetProvider = AI_PROVIDERS.find(p => p.id === provider) || AI_PROVIDERS.find(p => p.id === (process.env.AI_PROVIDER || 'gemini')) || AI_PROVIDERS[0];
+  existing.AI_PROVIDER = targetProvider.id;
+  process.env.AI_PROVIDER = targetProvider.id;
+
   if (typeof apiKey === 'string' && apiKey.trim()) {
-    existing.GEMINI_API_KEY = apiKey.trim();
-    process.env.GEMINI_API_KEY = apiKey.trim();
+    existing[targetProvider.envKey] = apiKey.trim();
+    process.env[targetProvider.envKey] = apiKey.trim();
   }
   if (typeof model === 'string' && model.trim()) {
-    existing.GEMINI_MODEL = model.trim();
-    process.env.GEMINI_MODEL = model.trim();
+    existing.AI_MODEL = model.trim();
+    process.env.AI_MODEL = model.trim();
+    if (targetProvider.id === 'gemini') {
+      existing.GEMINI_MODEL = model.trim();
+      process.env.GEMINI_MODEL = model.trim();
+    }
   }
+  if (typeof baseUrl === 'string') {
+    existing.AI_BASE_URL = baseUrl.trim();
+    process.env.AI_BASE_URL = baseUrl.trim();
+  }
+
   existing.PORT = existing.PORT || String(PORT);
   const content = Object.entries(existing).map(([k, v]) => `${k}=${v}`).join('\n') + '\n';
   fs.writeFileSync(ENV_LOCAL, content, 'utf8');
-  res.json({
-    ok: true,
-    hasApiKey: Boolean(process.env.GEMINI_API_KEY),
-    maskedKey: maskKey(process.env.GEMINI_API_KEY || ''),
-    model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
-  });
+  res.json({ ok: true, ...buildSettingsPayload() });
 });
 
 app.get('/api/episodes', (_req, res) => {
