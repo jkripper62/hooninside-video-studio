@@ -778,11 +778,15 @@ function prependAiLabItem(item) {
   return item;
 }
 
-function readLabImageAsDataUri(sourceImageId) {
+function readLabImageInput(sourceImageId, { preferRemoteUrl = true } = {}) {
   if (!sourceImageId) return '';
   const list = readAiLabHistory();
   const item = list.find(it => it.id === sourceImageId && it.type === 'image');
-  if (!item || !item.fileName) return '';
+  if (!item) return '';
+  if (preferRemoteUrl && item.remoteUrl && /^https?:\/\//i.test(item.remoteUrl)) {
+    return item.remoteUrl;
+  }
+  if (!item.fileName) return '';
   const fullPath = path.join(AI_LAB_FILES_DIR, path.basename(item.fileName));
   if (!fs.existsSync(fullPath)) return '';
   const ext = path.extname(fullPath).toLowerCase();
@@ -833,7 +837,7 @@ app.post('/api/ai-lab/generate-image', async (req, res) => {
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) return res.status(400).json({ error: 'กรุณาใส่คำสั่ง (Prompt) สำหรับสร้างหรือปรับภาพ' });
 
-    const inputImageDataUri = sourceImageId ? readLabImageAsDataUri(sourceImageId) : '';
+    const inputImageDataUri = sourceImageId ? readLabImageInput(sourceImageId, { preferRemoteUrl: modelId !== 'flux-2-pro' && modelId !== 'mystic' }) : '';
     const jobId = `lab_img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const fileName = `${jobId}.png`;
     const destFilePath = path.join(AI_LAB_FILES_DIR, fileName);
@@ -846,7 +850,7 @@ app.post('/api/ai-lab/generate-image', async (req, res) => {
       inputImageDataUri,
       strength,
       destFilePath,
-      onComplete: async ({ taskId, modelId: usedModel }) => {
+      onComplete: async ({ taskId, modelId: usedModel, imageUrl }) => {
         const item = prependAiLabItem({
           id: jobId,
           type: 'image',
@@ -856,6 +860,7 @@ app.post('/api/ai-lab/generate-image', async (req, res) => {
           aspectRatio,
           sourceImageId: sourceImageId || null,
           taskId,
+          remoteUrl: imageUrl && /^https?:\/\//i.test(imageUrl) ? imageUrl : null,
           fileName,
           url: `/ai-lab-media/${fileName}`,
           createdAt: new Date().toISOString(),
@@ -882,7 +887,7 @@ app.post('/api/ai-lab/generate-video', async (req, res) => {
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) return res.status(400).json({ error: 'กรุณาใส่คำสั่ง (Prompt) สำหรับเจนวิดีโอ' });
 
-    const startImageDataUri = sourceImageId ? readLabImageAsDataUri(sourceImageId) : '';
+    const startImageDataUri = sourceImageId ? readLabImageInput(sourceImageId, { preferRemoteUrl: true }) : '';
     const jobId = `lab_vid_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const fileName = `${jobId}.mp4`;
     const destFilePath = path.join(AI_LAB_FILES_DIR, fileName);
