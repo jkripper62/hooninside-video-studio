@@ -17,7 +17,15 @@ import {
   createDemoEpisode,
   getEpisodeDir,
 } from './lib/storage.js';
-import { analyzeAudioToEpisode, scopedAiEditScene, verifyFactsAgainstScript } from './lib/gemini-agent.js';
+import {
+  analyzeAudioToEpisode,
+  scopedAiEditScene,
+  verifyFactsAgainstScript,
+  buildAnalyzePrompt,
+  parseAndNormalizeEpisodeJson,
+  buildScopedEditPrompt,
+  parseAndNormalizeScopedEditJson,
+} from './lib/gemini-agent.js';
 import { renderEpisodeMp4, getRenderStatus } from './lib/renderer.js';
 
 const ROOT = process.cwd();
@@ -137,32 +145,34 @@ app.post('/api/episodes/demo', (_req, res) => {
 
 app.post('/api/episodes', upload.single('audio'), (req, res) => {
   try {
-    const { title, templateId, sourceScript } = req.body || {};
-    if (!req.file) {
+    const { title, templateId, sourceScript, allowNoAudio } = req.body || {};
+    if (!req.file && allowNoAudio !== 'true') {
       return res.status(400).json({ error: 'กรุณาอัปโหลดไฟล์เสียง (.m4a, .mp3, .wav)' });
     }
-    const origExt = path.extname(req.file.originalname || '.mp3') || '.mp3';
-    const audioFileName = `audio${origExt.toLowerCase()}`;
+    const origExt = req.file ? (path.extname(req.file.originalname || '.mp3') || '.mp3') : '';
+    const audioFileName = req.file ? `audio${origExt.toLowerCase()}` : null;
     const shell = createEpisodeShell({
-      title: title || path.basename(req.file.originalname, origExt) || 'ตอนใหม่ - หุ้นร้อน INSIDE',
+      title: title || (req.file ? path.basename(req.file.originalname, origExt) : 'ตอนใหม่ - หุ้นร้อน INSIDE'),
       templateId: templateId || 'hoon-ron-inside',
       audioFileName,
       sourceScript: sourceScript || '',
     });
 
     const epDir = getEpisodeDir(shell.id);
-    const destAudio = path.join(epDir, audioFileName);
     fs.mkdirSync(path.join(epDir, 'inserts'), { recursive: true });
-    fs.renameSync(req.file.path, destAudio);
 
     let duration = 60;
     let waveform = shell.waveform;
-    try {
-      const info = probeAudio(destAudio);
-      if (info.duration > 0) duration = info.duration;
-      waveform = extractWaveformPeaks(destAudio, 160);
-    } catch {
-      // fallback duration
+    if (req.file && audioFileName) {
+      const destAudio = path.join(epDir, audioFileName);
+      fs.renameSync(req.file.path, destAudio);
+      try {
+        const info = probeAudio(destAudio);
+        if (info.duration > 0) duration = info.duration;
+        waveform = extractWaveformPeaks(destAudio, 160);
+      } catch {
+        // fallback duration
+      }
     }
 
     shell.duration = duration;
@@ -276,6 +286,94 @@ app.post('/api/episodes/:id/scenes/:sceneId/ai-edit', async (req, res) => {
     res.json({ episode: saved, summary: editResult.summary });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Scoped AI Edit ไม่สำเร็จ' });
+  }
+});
+
+// === Zero-API-Key AI Window Mode (Copy Prompt -> Paste JSON from any AI chat window) ===
+app.post('/api/episodes/:id/ai-window-prompt', (req, res) => {
+  const ep = loadEpisode(req.params.id);
+  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const templates = loadShowTemplates();
+  const tpl = templates.find(t => t.id === ep.templateId) || templates[0];
+  const prompt = buildAnalyzePrompt({
+    duration: ep.duration,
+    sourceScript: req.body?.sourceScript ?? ep.sourceScript,
+    template: tpl,
+  });
+  res.json({ prompt, duration: ep.duration });
+});
+
+app.post('/api/episodes/:id/import-json', (req, res) => {
+  try {
+    const ep = loadEpisode(req.params.id);
+    if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+    const rawJson = req.body?.rawJson;
+    const templates = loadShowTemplates();
+    const tpl = templates.find(t => t.id === ep.templateId) || templates[0];
+    const result = parseAndNormalizeEpisodeJson(rawJson, {
+      duration: ep.duration,
+      sourceScript: req.body?.sourceScript ?? ep.sourceScript,
+      template: tpl,
+    });
+    ep.title = ep.title.startsWith('ตอนใหม่') && result.title ? result.title : ep.title;
+    ep.transcript = result.transcript;
+    ep.contentStartSec = result.contentStartSec;
+    ep.contentEndSec = result.contentEndSec;
+    ep.scenes = result.scenes;
+    ep.numericFacts = result.numericFacts;
+    ep.subtitles = result.subtitles;
+    if (result.contentEndSec > ep.duration) ep.duration = result.contentEndSec;
+
+    const saved = saveEpisode(ep);
+    res.json({ episode: saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'นำเข้า JSON ไม่สำเร็จ' });
+  }
+});
+
+app.post('/api/episodes/:id/scenes/:sceneId/ai-window-prompt', (req, res) => {
+  const ep = loadEpisode(req.params.id);
+  if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+  const targetScene = (ep.scenes || []).find(s => s.id === req.params.sceneId);
+  if (!targetScene) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
+
+  const transcriptContext = (ep.subtitles || [])
+    .filter(sub => sub.end >= targetScene.start && sub.start <= targetScene.end)
+    .map(sub => sub.text)
+    .join(' ');
+
+  const prompt = buildScopedEditPrompt({
+    scene: targetScene,
+    instruction: String(req.body?.instruction || '').trim(),
+    transcriptContext,
+    sourceScript: ep.sourceScript,
+  });
+  res.json({ prompt });
+});
+
+app.post('/api/episodes/:id/scenes/:sceneId/import-json', (req, res) => {
+  try {
+    const ep = loadEpisode(req.params.id);
+    if (!ep) return res.status(404).json({ error: 'ไม่พบ Episode นี้' });
+    const sceneIdx = (ep.scenes || []).findIndex(s => s.id === req.params.sceneId);
+    if (sceneIdx === -1) return res.status(404).json({ error: 'ไม่พบซีนที่เลือก' });
+
+    const targetScene = ep.scenes[sceneIdx];
+    const editResult = parseAndNormalizeScopedEditJson(req.body?.rawJson, {
+      scene: targetScene,
+      sourceScript: ep.sourceScript,
+    });
+
+    ep.scenes[sceneIdx] = editResult.scene;
+    if (editResult.numericFacts.length > 0) {
+      const others = (ep.numericFacts || []).filter(f => f.sceneId !== targetScene.id);
+      ep.numericFacts = [...others, ...editResult.numericFacts];
+    }
+
+    const saved = saveEpisode(ep);
+    res.json({ episode: saved, summary: editResult.summary });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'นำเข้า JSON ซีนนี้ไม่สำเร็จ' });
   }
 });
 

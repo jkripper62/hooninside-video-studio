@@ -45,6 +45,7 @@ const state = {
 
   // Dialogs
   showSettings: false,
+  aiWindow: { open: false, mode: 'episode', episodeId: null, sceneId: null, prompt: '', rawJson: '', busy: false },
   renderJob: { open: false, state: 'idle', percent: 0, stepLabel: '' },
   renderPollTimer: null,
   saveTimer: null,
@@ -342,9 +343,13 @@ function renderStarterView() {
             <div style="display:flex; flex-direction:column; gap:8px;">
               <button id="createAnalyzeBtn" class="btn btn-primary btn-lg" ${!state.uploadFile || state.analyzing ? 'disabled' : ''}>
                 ${icon('sparkles', 17)}
-                <span>${state.analyzing ? escHtml(state.analyzeStepText || 'AI กำลังวิเคราะห์เสียง...') : 'ให้ AI สร้างโครงสร้างวิดีโอ'}</span>
+                <span>${state.analyzing ? escHtml(state.analyzeStepText || 'AI กำลังวิเคราะห์เสียง...') : 'ให้ AI สร้างโครงสร้างวิดีโอ (ใช้ API)'}</span>
               </button>
-              ${!state.settings.hasApiKey ? `<div style="font-size:12px; color:var(--warn);">กรุณาตั้งค่า GEMINI_API_KEY ที่ปุ่ม "ตั้งค่า API" มุมขวาบนก่อนวิเคราะห์ไฟล์เสียงใหม่</div>` : ''}
+              <button id="openAiWindowStarterBtn" class="btn btn-lg" ${(!state.uploadFile && !state.uploadScript.trim()) || state.analyzing ? 'disabled' : ''}>
+                ${icon('copy', 16)}
+                <span>ใช้หน้าต่าง AI (ไม่ใช้ API Key — Copy Prompt / วาง JSON)</span>
+              </button>
+              ${!state.settings.hasApiKey ? `<div style="font-size:12px; color:var(--ink-secondary);">ไม่มี API Key? ใช้งานได้ฟรี 0 บาทด้วยปุ่ม <strong>"ใช้หน้าต่าง AI"</strong> หรือใส่คีย์ที่ปุ่ม "ตั้งค่า API"</div>` : ''}
             </div>
           </section>
         </div>
@@ -748,9 +753,14 @@ function renderInspectorHtml() {
         <button class="chip-btn ai-chip-btn" data-prompt="สรุปข้อความในซีนนี้ให้สั้นกระชับอ่านง่าย">สรุปให้กระชับ</button>
         <button class="chip-btn ai-chip-btn" data-prompt="เน้นตัวเลขสำคัญให้เด่นขึ้น">เน้นตัวเลข</button>
       </div>
-      <button id="runScopedAiBtn" class="btn btn-primary" ${state.aiEditing ? 'disabled' : ''}>
-        ${icon('sparkles', 15)} <span>${state.aiEditing ? 'AI กำลังปรับซีนนี้...' : 'ปรับเฉพาะซีนนี้'}</span>
-      </button>
+      <div style="display:grid; grid-template-columns: 1fr 1fr; gap:6px;">
+        <button id="runScopedAiBtn" class="btn btn-primary" ${state.aiEditing ? 'disabled' : ''}>
+          ${icon('sparkles', 15)} <span>${state.aiEditing ? 'กำลังปรับ...' : 'ปรับด้วย API'}</span>
+        </button>
+        <button id="openScopedAiWindowBtn" class="btn" title="คัดลอกคำสั่งไปวางในหน้าต่างแชท AI แล้วนำ JSON กลับมาวาง">
+          ${icon('copy', 14)} <span>ใช้หน้าต่าง AI</span>
+        </button>
+      </div>
     </section>
 
     <!-- LAYOUT SWITCHER -->
@@ -976,6 +986,44 @@ function renderModals() {
           </div>
           <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
             <button id="saveSettingsBtn" class="btn btn-primary">${icon('check', 15)} <span>บันทึกการตั้งค่า</span></button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (state.aiWindow.open) {
+    const aw = state.aiWindow;
+    const isScene = aw.mode === 'scene';
+    html += `
+      <div class="modal-backdrop">
+        <div class="modal-card" style="max-width:660px;" role="dialog" aria-modal="true">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div style="font-weight:700; font-size:16px; display:flex; align-items:center; gap:8px;">
+              ${icon('copy', 18)}
+              <span>${isScene ? 'แก้เฉพาะซีนผ่านหน้าต่าง AI (ไม่ใช้ API Key)' : 'สร้างโครงสร้างวิดีโอผ่านหน้าต่าง AI (ไม่ใช้ API Key)'}</span>
+            </div>
+            <button id="closeAiWindowBtn" class="btn btn-sm btn-ghost">ปิด</button>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <label class="field-label" style="margin:0;">1. คัดลอกคำสั่งนี้ไปวางในหน้าต่างแชท AI (Antigravity / Gemini / ChatGPT / Claude)${isScene ? '' : ' พร้อมแนบไฟล์เสียง'}</label>
+              <button id="copyAiPromptBtn" class="btn btn-sm btn-soft-orange">${icon('copy', 13)} <span>คัดลอกคำสั่ง</span></button>
+            </div>
+            <textarea id="aiWindowPromptArea" class="textarea" readonly style="min-height:110px; font-size:12px; background:var(--bg-app);">${escHtml(aw.prompt)}</textarea>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <label class="field-label" style="margin:0;">2. วางผลลัพธ์ JSON ที่ AI ตอบกลับมา (วางได้ทั้งบล็อก \`\`\`json ... \`\`\`)</label>
+            <textarea id="aiWindowJsonInput" class="textarea" style="min-height:150px; font-family:ui-monospace,Consolas,monospace; font-size:12px;" placeholder='วาง JSON ที่คัดลอกจากหน้าต่าง AI ที่นี่...'>${escHtml(aw.rawJson)}</textarea>
+          </div>
+
+          <div style="display:flex; justify-content:flex-end; gap:8px;">
+            <button id="cancelAiWindowBtn" class="btn">ยกเลิก</button>
+            <button id="importAiWindowJsonBtn" class="btn btn-primary" ${aw.busy ? 'disabled' : ''}>
+              ${icon('check', 15)} <span>${aw.busy ? 'กำลังนำเข้า...' : isScene ? 'นำเข้าแก้เฉพาะซีนนี้' : 'นำเข้าโครงสร้างวิดีโอ'}</span>
+            </button>
           </div>
         </div>
       </div>
@@ -1220,6 +1268,28 @@ function bindInspectorEvents() {
     }
   });
 
+  document.getElementById('openScopedAiWindowBtn')?.addEventListener('click', async () => {
+    try {
+      const res = await api(`/api/episodes/${state.episode.id}/scenes/${sc.id}/ai-window-prompt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ instruction: state.aiPrompt }),
+      });
+      state.aiWindow = {
+        open: true,
+        mode: 'scene',
+        episodeId: state.episode.id,
+        sceneId: sc.id,
+        prompt: res.prompt,
+        rawJson: '',
+        busy: false,
+      };
+      renderApp();
+    } catch (err) {
+      showToast(`สร้างคำสั่งไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
   document.querySelectorAll('.layout-opt').forEach(btn => {
     btn.addEventListener('click', () => {
       sc.layout = btn.dataset.layoutId;
@@ -1420,6 +1490,66 @@ function bindGlobalEvents() {
     }
   });
 
+  document.getElementById('closeAiWindowBtn')?.addEventListener('click', () => {
+    state.aiWindow.open = false;
+    renderApp();
+  });
+  document.getElementById('cancelAiWindowBtn')?.addEventListener('click', () => {
+    state.aiWindow.open = false;
+    renderApp();
+  });
+  document.getElementById('copyAiPromptBtn')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(state.aiWindow.prompt || '');
+      showToast('คัดลอกคำสั่ง AI แล้ว — นำไปวางในหน้าต่างแชท AI ได้เลย');
+    } catch {
+      const ta = document.getElementById('aiWindowPromptArea');
+      if (ta) { ta.select(); document.execCommand('copy'); }
+      showToast('คัดลอกคำสั่ง AI แล้ว');
+    }
+  });
+  document.getElementById('aiWindowJsonInput')?.addEventListener('input', (e) => {
+    state.aiWindow.rawJson = e.target.value;
+  });
+  document.getElementById('importAiWindowJsonBtn')?.addEventListener('click', async () => {
+    const aw = state.aiWindow;
+    if (!aw.rawJson.trim()) return showToast('กรุณาวาง JSON ที่ได้จากหน้าต่าง AI');
+    aw.busy = true;
+    renderApp();
+    try {
+      if (aw.mode === 'scene') {
+        const curSc = state.episode.scenes.find(s => s.id === aw.sceneId);
+        if (curSc) state.sceneUndoMap[aw.sceneId] = structuredClone(curSc);
+        const res = await api(`/api/episodes/${aw.episodeId}/scenes/${aw.sceneId}/import-json`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rawJson: aw.rawJson }),
+        });
+        state.episode = res.episode;
+        state.aiPrompt = '';
+        state.aiWindow.open = false;
+        state.aiWindow.busy = false;
+        renderApp();
+        showToast(res.summary || 'นำเข้าการแก้ไขเฉพาะซีนนี้เรียบร้อย');
+      } else {
+        const res = await api(`/api/episodes/${aw.episodeId}/import-json`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rawJson: aw.rawJson, sourceScript: state.uploadScript }),
+        });
+        state.aiWindow.open = false;
+        state.aiWindow.busy = false;
+        state.uploadFile = null;
+        loadEpisodeIntoStudio(res.episode);
+        showToast('นำเข้าโครงสร้างวิดีโอจากหน้าต่าง AI เรียบร้อย');
+      }
+    } catch (err) {
+      aw.busy = false;
+      renderApp();
+      showToast(`นำเข้า JSON ไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
   document.getElementById('closeRenderModalBtn')?.addEventListener('click', () => {
     state.renderJob.open = false;
     renderApp();
@@ -1451,7 +1581,52 @@ function bindGlobalEvents() {
 
     document.getElementById('starterTitleInput')?.addEventListener('input', (e) => { state.uploadTitle = e.target.value; });
     document.getElementById('starterTemplateSelect')?.addEventListener('change', (e) => { state.uploadTemplateId = e.target.value; });
-    document.getElementById('starterScriptInput')?.addEventListener('input', (e) => { state.uploadScript = e.target.value; });
+    document.getElementById('starterScriptInput')?.addEventListener('input', (e) => {
+      state.uploadScript = e.target.value;
+      const aiWinBtn = document.getElementById('openAiWindowStarterBtn');
+      if (aiWinBtn) aiWinBtn.disabled = (!state.uploadFile && !state.uploadScript.trim()) || state.analyzing;
+    });
+
+    document.getElementById('openAiWindowStarterBtn')?.addEventListener('click', async () => {
+      if (!state.uploadFile && !state.uploadScript.trim()) {
+        return showToast('กรุณาอัปโหลดไฟล์เสียงหรือวางเนื้อข่าวก่อน');
+      }
+      state.analyzing = true;
+      state.analyzeStepText = 'กำลังเตรียมคำสั่งสำหรับหน้าต่าง AI...';
+      renderApp();
+      try {
+        const fd = new FormData();
+        if (state.uploadFile) {
+          fd.append('audio', state.uploadFile);
+        } else {
+          fd.append('allowNoAudio', 'true');
+        }
+        fd.append('title', state.uploadTitle || 'ตอนใหม่ - หุ้นร้อน INSIDE');
+        fd.append('templateId', state.uploadTemplateId);
+        fd.append('sourceScript', state.uploadScript);
+        const created = await api('/api/episodes', { method: 'POST', body: fd });
+        const pr = await api(`/api/episodes/${created.episode.id}/ai-window-prompt`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sourceScript: state.uploadScript }),
+        });
+        state.analyzing = false;
+        state.aiWindow = {
+          open: true,
+          mode: 'episode',
+          episodeId: created.episode.id,
+          sceneId: null,
+          prompt: pr.prompt,
+          rawJson: '',
+          busy: false,
+        };
+        renderApp();
+      } catch (err) {
+        state.analyzing = false;
+        renderApp();
+        showToast(`เตรียมคำสั่งไม่สำเร็จ: ${err.message}`);
+      }
+    });
 
     document.getElementById('openDemoBtn')?.addEventListener('click', async () => {
       try {
