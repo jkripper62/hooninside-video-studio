@@ -327,7 +327,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 .timecode-readout {
   font-size: 13px; font-weight: 600; color: var(--ink-primary);
-  padding: 0 8px;
+  padding: 0 8px; white-space: nowrap; flex-shrink: 0;
 }
 
 /* WAVEFORM + SCENE TIMELINE */
