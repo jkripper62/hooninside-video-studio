@@ -643,7 +643,30 @@ export function renderSceneHtml(scene, episode, options = {}) {
     sponsorLogos = {},
     newsImageSrc = '',
     subtitlePreviewText = '',
+    template = null,
   } = options;
+
+  const tpl = template || {};
+  const theme = tpl.theme || {};
+  const lc = tpl.layoutConfig || {};
+  const primary = theme.primary || '#FF7A00';
+  const secondary = theme.secondary || '#FBBF24';
+  const bgBase = theme.bgBase || '#090C12';
+  const bgGlow = theme.bgGlow || '#1C1722';
+  const brandBadge = tpl.brandBadge || 'หุ้นร้อน';
+  const brandSub = tpl.brandSub || 'INSIDE';
+  const website = tpl.website || 'hooninside.com';
+
+  const brandPos = lc.brandPosition || 'top-left';
+  const sponsorPos = lc.sponsorPosition || 'top-right';
+  const sponsorSize = lc.sponsorSize || 'md';
+  const sponsorLabel = lc.sponsorLabel !== undefined ? lc.sponsorLabel : 'สนับสนุนโดย';
+  const lowerThirdStyle = lc.lowerThirdStyle || 'bar';
+  const showWebsiteBadge = lc.showWebsiteBadge !== false;
+
+  const spHeight = sponsorSize === 'lg' ? 68 : sponsorSize === 'sm' ? 40 : 52;
+  const spImgH = sponsorSize === 'lg' ? 54 : sponsorSize === 'sm' ? 28 : 40;
+  const spMinW = sponsorSize === 'lg' ? 156 : sponsorSize === 'sm' ? 98 : 124;
 
   const presetId = scene.motionPreset || 'broadcast_motion';
   const presetObj = MOTION_PRESETS.find(m => m.id === presetId) || MOTION_PRESETS[0];
@@ -652,21 +675,72 @@ export function renderSceneHtml(scene, episode, options = {}) {
   const layoutMeta = LAYOUT_CATALOG.find(l => l.id === scene.layout) || LAYOUT_CATALOG[0];
   const backdropId = scene.backdrop || layoutMeta.defaultBackdrop || 'skyline';
 
-  const sponsorBlock = sponsorKey === 'NONE'
-    ? ''
-    : sponsorKey === 'ALL'
-      ? `<div class="sponsor-strip-all">
-           <span class="sp-label">ผู้สนับสนุนรายการ</span>
-           ${['NER', 'GUNKUL', 'PT'].map(k => sponsorLogos[k] ? `<div class="sp-pill"><img src="${escHtml(sponsorLogos[k])}" alt="${k}"/></div>` : '').join('')}
-         </div>`
-      : sponsorLogos[sponsorKey]
-        ? `<div class="sponsor-corner">
-             <span class="sp-label">สนับสนุนโดย</span>
-             <div class="sp-pill"><img src="${escHtml(sponsorLogos[sponsorKey])}" alt="${escHtml(sponsorKey)}"/></div>
-           </div>`
-        : '';
+  // Build effective sponsor logo lookup (supports both legacy string keys & template.sponsors objects)
+  const resolvedLogos = { ...sponsorLogos };
+  const tplSponsors = Array.isArray(tpl.sponsors) ? tpl.sponsors : [];
+  for (const sp of tplSponsors) {
+    if (sp && typeof sp === 'object' && sp.id && !resolvedLogos[sp.id] && sp.url) {
+      resolvedLogos[sp.id] = sp.url;
+    }
+  }
+  const allSponsorIds = tplSponsors.length
+    ? tplSponsors.map(s => (typeof s === 'string' ? s : s.id)).filter(Boolean)
+    : Object.keys(resolvedLogos);
 
-  const bodyHtml = renderLayoutBody(scene, scene.data, episode, { newsImageSrc, sponsorLogos });
+  let sponsorHtml = '';
+  if (sponsorPos !== 'none' && sponsorKey !== 'NONE') {
+    if (sponsorKey === 'ALL') {
+      sponsorHtml = `<div class="sponsor-box sponsor-pos-${escHtml(sponsorPos)}">
+        ${sponsorLabel ? `<span class="sp-label">${escHtml(sponsorLabel)}</span>` : ''}
+        ${allSponsorIds.map(k => resolvedLogos[k] ? `<div class="sp-pill"><img src="${escHtml(resolvedLogos[k])}" alt="${escHtml(k)}"/></div>` : '').join('')}
+      </div>`;
+    } else {
+      const targetSrc = resolvedLogos[sponsorKey] || resolvedLogos[allSponsorIds[0]];
+      if (targetSrc) {
+        sponsorHtml = `<div class="sponsor-box sponsor-pos-${escHtml(sponsorPos)}">
+          ${sponsorLabel ? `<span class="sp-label">${escHtml(sponsorLabel)}</span>` : ''}
+          <div class="sp-pill"><img src="${escHtml(targetSrc)}" alt="${escHtml(sponsorKey)}"/></div>
+        </div>`;
+      }
+    }
+  }
+
+  const brandBlockHtml = `
+    <div class="brand-cluster brand-pos-${escHtml(brandPos)}">
+      <div class="hoon-badge">
+        <span class="btxt">${escHtml(brandBadge)}</span>
+        ${brandSub ? `<span class="bsub">${escHtml(brandSub)}</span>` : ''}
+      </div>
+      <div class="section-pill">
+        <span class="section-dot"></span>
+        <span>${escHtml(scene.sectionTag || layoutMeta.name)}</span>
+      </div>
+    </div>`;
+
+  const topWebsiteHtml = (showWebsiteBadge && lowerThirdStyle !== 'bar' && sponsorPos !== 'top-right')
+    ? `<div class="top-site-pill">${escHtml(website)}</div>`
+    : '';
+
+  const lowerThirdHtml = lowerThirdStyle === 'hidden'
+    ? ''
+    : lowerThirdStyle === 'minimal'
+      ? `<div class="lt-minimal ${sponsorPos === 'bottom-right' ? 'lt-avoid-right' : ''} ${brandPos === 'bottom-left' ? 'lt-avoid-left' : ''}">
+           <span class="lt-min-dot"></span>
+           <span class="lt-min-topic">${escHtml(episode.title || tpl.shortName || '')}</span>
+           <span class="lt-sep"></span>
+           <span class="lt-min-ticker">${escHtml(scene.tickerText || '')}</span>
+         </div>`
+      : `<div class="lower-third ${sponsorPos === 'bottom-right' ? 'lt-shrink-right' : ''}">
+           <div class="lt-left">
+             <span class="lt-topic">${escHtml(episode.title || 'ส่องข่าวหุ้นเด่น')}</span>
+             <span class="lt-sep"></span>
+             <span class="lt-ticker">${escHtml(scene.tickerText || '')}</span>
+           </div>
+           ${showWebsiteBadge ? `<div class="lt-right"><span class="lt-site">${escHtml(website)}</span></div>` : ''}
+           <div class="progress-track"><div class="progress-fill"></div></div>
+         </div>`;
+
+  const bodyHtml = renderLayoutBody(scene, scene.data, episode, { newsImageSrc, sponsorLogos: resolvedLogos });
   const subHtml = subtitlePreviewText
     ? `<div class="sub-preview-wrap"><div class="sub-preview-box">${escHtml(subtitlePreviewText)}</div></div>`
     : '';
@@ -682,51 +756,64 @@ export function renderSceneHtml(scene, episode, options = {}) {
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     width: 1920px; height: 1080px; overflow: hidden;
-    background: #090C12; color: #F8FAFC;
+    background: ${bgBase}; color: #F8FAFC;
     font-family: 'IBM Plex Sans Thai', 'DB Helvethaica X', 'Tahoma', sans-serif;
     -webkit-font-smoothing: antialiased;
   }
   .canvas {
     position: relative; width: 1920px; height: 1080px;
-    background: radial-gradient(ellipse 110% 80% at 75% 20%, #1C1722 0%, #0D111A 48%, #07090E 100%);
+    background: radial-gradient(ellipse 110% 80% at 75% 20%, ${bgGlow} 0%, ${bgBase} 58%, #06090F 100%);
     overflow: hidden;
   }
   .bg-art { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
   .bg-grid {
     position: absolute; inset: 0; z-index: 2; pointer-events: none;
-    background-image: linear-gradient(rgba(255,149,0,0.035) 1px, transparent 1px), linear-gradient(90deg, rgba(255,149,0,0.035) 1px, transparent 1px);
+    background-image: linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px);
     background-size: 64px 64px;
     mask-image: radial-gradient(ellipse 90% 80% at 50% 45%, black 20%, transparent 90%);
   }
-  .topbar {
-    position: absolute; top: 36px; left: 64px; right: 64px; height: 74px;
-    display: flex; align-items: center; justify-content: space-between; z-index: 20;
-  }
-  .brand-left { display: flex; align-items: center; gap: 18px; }
+  .brand-cluster { position: absolute; display: flex; align-items: center; gap: 18px; z-index: 22; }
+  .brand-pos-top-left { top: 36px; left: 64px; }
+  .brand-pos-bottom-left { bottom: 32px; left: 64px; }
+
   .hoon-badge {
     display: flex; align-items: center; gap: 12px;
-    background: linear-gradient(135deg, #FF5500 0%, #FF9900 100%);
+    background: linear-gradient(135deg, ${primary} 0%, ${secondary} 100%);
     padding: 10px 22px; border-radius: 12px;
-    box-shadow: 0 8px 28px rgba(255, 102, 0, 0.35);
-    border: 1px solid rgba(255, 220, 150, 0.35);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.28);
   }
-  .hoon-badge .btxt { font-family: 'Prompt', sans-serif; font-weight: 800; font-size: 26px; color: #FFFFFF; }
-  .hoon-badge .bsub { font-family: 'Prompt', sans-serif; font-weight: 700; font-size: 13px; background: #111827; color: #FBBF24; padding: 3px 9px; border-radius: 6px; letter-spacing: 1px; }
+  .hoon-badge .btxt { font-family: 'Prompt', sans-serif; font-weight: 800; font-size: 26px; color: #FFFFFF; text-shadow: 0 2px 6px rgba(0,0,0,0.3); }
+  .hoon-badge .bsub { font-family: 'Prompt', sans-serif; font-weight: 700; font-size: 13px; background: #0F172A; color: ${secondary}; padding: 3px 10px; border-radius: 6px; letter-spacing: 0.8px; }
   .section-pill {
     display: inline-flex; align-items: center; gap: 10px;
-    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,180,70,0.28);
+    background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.2);
     padding: 12px 24px; border-radius: 999px;
-    font-family: 'Prompt', sans-serif; font-size: 22px; font-weight: 600; color: #FDE68A;
+    font-family: 'Prompt', sans-serif; font-size: 22px; font-weight: 600; color: #F8FAFC;
   }
-  .section-dot { width: 10px; height: 10px; border-radius: 50%; background: #FF7A00; box-shadow: 0 0 12px #FF7A00; }
-  .sponsor-corner, .sponsor-strip-all {
+  .section-dot { width: 10px; height: 10px; border-radius: 50%; background: ${primary}; box-shadow: 0 0 12px ${primary}; }
+
+  .sponsor-box {
+    position: absolute; z-index: 24;
     display: flex; align-items: center; gap: 12px;
-    background: rgba(15, 23, 42, 0.78); border: 1px solid rgba(255,255,255,0.14);
-    padding: 8px 14px 8px 18px; border-radius: 16px;
+    background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(255,255,255,0.16);
+    padding: 8px 14px; border-radius: 16px;
   }
-  .sp-label { font-size: 15px; color: #94A3B8; font-weight: 500; }
-  .sp-pill { background: #FFFFFF; border-radius: 10px; padding: 6px 14px; height: 52px; min-width: 124px; display: flex; align-items: center; justify-content: center; }
-  .sp-pill img { max-height: 40px; max-width: 118px; object-fit: contain; }
+  .sponsor-pos-top-right { top: 36px; right: 64px; }
+  .sponsor-pos-top-left { top: 36px; left: 64px; }
+  .sponsor-pos-bottom-right { bottom: 30px; right: 64px; }
+  .sponsor-pos-bottom-left { bottom: 30px; left: 64px; }
+  .sp-label { font-size: 15px; color: #CBD5E1; font-weight: 500; padding-left: 4px; }
+  .sp-pill { background: #FFFFFF; border-radius: 10px; padding: 6px 14px; height: ${spHeight}px; min-width: ${spMinW}px; display: flex; align-items: center; justify-content: center; }
+  .sp-pill img { max-height: ${spImgH}px; max-width: ${spMinW - 6}px; object-fit: contain; }
+
+  .top-site-pill {
+    position: absolute; top: 44px; right: 64px; z-index: 22;
+    font-family: 'Prompt', sans-serif; font-weight: 700; font-size: 20px;
+    color: ${secondary}; background: rgba(15, 23, 42, 0.78);
+    border: 1px solid rgba(255,255,255,0.18); padding: 8px 20px; border-radius: 999px;
+  }
+
   .stage {
     position: absolute; top: 132px; left: 64px; right: 64px; bottom: 132px;
     z-index: 10; display: flex; flex-direction: column; justify-content: center;
@@ -734,36 +821,49 @@ export function renderSceneHtml(scene, episode, options = {}) {
   .lower-third {
     position: absolute; left: 64px; right: 64px; bottom: 32px; height: 76px;
     display: flex; align-items: center; justify-content: space-between;
-    background: linear-gradient(90deg, rgba(20, 26, 38, 0.94) 0%, rgba(15, 20, 30, 0.90) 100%);
-    border: 1px solid rgba(255, 153, 0, 0.28);
-    border-left: 6px solid #FF7A00;
+    background: linear-gradient(90deg, rgba(16, 24, 38, 0.94) 0%, rgba(12, 18, 30, 0.90) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-left: 6px solid ${primary};
     border-radius: 14px; padding: 0 28px; z-index: 20; overflow: hidden;
   }
+  .lower-third.lt-shrink-right { right: 340px; }
+  .lt-minimal {
+    position: absolute; left: 64px; right: 64px; bottom: 36px; height: 60px;
+    display: flex; align-items: center; gap: 16px;
+    background: rgba(9, 16, 28, 0.78); border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 12px; padding: 0 24px; z-index: 20; overflow: hidden;
+  }
+  .lt-minimal.lt-avoid-right { right: 360px; }
+  .lt-minimal.lt-avoid-left { left: 460px; }
+  .lt-min-dot { width: 10px; height: 10px; border-radius: 50%; background: ${primary}; flex-shrink: 0; }
+  .lt-min-topic { font-family: 'Prompt', sans-serif; font-weight: 700; font-size: 22px; color: ${secondary}; white-space: nowrap; }
+  .lt-min-ticker { font-size: 21px; color: #E2E8F0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
   .lt-left { display: flex; align-items: center; gap: 20px; min-width: 0; }
-  .lt-topic { font-family: 'Prompt', sans-serif; font-weight: 700; font-size: 24px; color: #FF9F1C; white-space: nowrap; }
-  .lt-sep { width: 2px; height: 28px; background: rgba(255,255,255,0.18); flex-shrink: 0; }
+  .lt-topic { font-family: 'Prompt', sans-serif; font-weight: 700; font-size: 24px; color: ${primary}; white-space: nowrap; }
+  .lt-sep { width: 2px; height: 26px; background: rgba(255,255,255,0.18); flex-shrink: 0; }
   .lt-ticker { font-size: 23px; font-weight: 500; color: #E2E8F0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .lt-site { font-family: 'Prompt', sans-serif; font-weight: 700; font-size: 20px; color: #FDE047; background: rgba(250,204,21,0.12); border: 1px solid rgba(250,204,21,0.3); padding: 6px 16px; border-radius: 999px; }
+  .lt-site { font-family: 'Prompt', sans-serif; font-weight: 700; font-size: 20px; color: ${secondary}; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.2); padding: 6px 16px; border-radius: 999px; }
   .progress-track { position: absolute; bottom: 0; left: 0; right: 0; height: 4px; background: rgba(255,255,255,0.08); }
-  .progress-fill { height: 100%; width: ${Math.max(0, Math.min(100, progressPct))}%; background: linear-gradient(90deg, #FF5500, #FBBF24); }
+  .progress-fill { height: 100%; width: ${Math.max(0, Math.min(100, progressPct))}%; background: linear-gradient(90deg, ${primary}, ${secondary}); }
   .sub-preview-wrap { position: absolute; left: 120px; right: 120px; bottom: 124px; display: flex; justify-content: center; z-index: 25; pointer-events: none; }
   .sub-preview-box { background: rgba(7, 10, 16, 0.86); border: 1px solid rgba(255,255,255,0.18); color: #FFFFFF; padding: 10px 26px; border-radius: 10px; font-size: 28px; font-weight: 600; text-align: center; }
 
   .h1 { font-family: 'Prompt', sans-serif; font-weight: 800; font-size: 64px; line-height: 1.15; color: #FFFFFF; }
   .h2 { font-family: 'Prompt', sans-serif; font-weight: 700; font-size: 42px; line-height: 1.22; color: #FFFFFF; }
   .h3 { font-family: 'Prompt', sans-serif; font-weight: 600; font-size: 30px; line-height: 1.3; color: #F1F5F9; }
-  .accent-orange { color: #FF9F1C; }
-  .accent-gold { color: #FBBF24; }
+  .accent-orange { color: ${primary}; }
+  .accent-gold { color: ${secondary}; }
   .card {
-    background: rgba(17, 24, 39, 0.80); border: 1px solid rgba(255,255,255,0.12);
+    background: rgba(15, 23, 42, 0.80); border: 1px solid rgba(255,255,255,0.12);
     border-radius: 24px; padding: 30px 34px; box-shadow: 0 20px 50px rgba(0,0,0,0.42);
   }
-  .card-glow-orange { border-color: rgba(255,159,28,0.42); background: linear-gradient(155deg, rgba(40,26,16,0.88) 0%, rgba(17,24,39,0.88) 100%); }
-  .card-glow-blue { border-color: rgba(96,165,250,0.42); background: linear-gradient(155deg, rgba(16,30,56,0.88) 0%, rgba(17,24,39,0.88) 100%); }
+  .card-glow-orange { border-color: ${primary}66; background: linear-gradient(155deg, ${bgGlow}DD 0%, rgba(15,23,42,0.90) 100%); }
+  .card-glow-blue { border-color: rgba(96,165,250,0.42); background: linear-gradient(155deg, rgba(16,30,56,0.88) 0%, rgba(15,23,42,0.90) 100%); }
   .kpi-num-lg { font-family: 'Prompt', sans-serif; font-weight: 800; font-size: 104px; line-height: 1.02; font-variant-numeric: tabular-nums; }
   .kpi-label { font-size: 23px; font-weight: 600; color: #CBD5E1; margin-bottom: 10px; }
   .badge { display: inline-flex; align-items: center; gap: 10px; padding: 8px 18px; border-radius: 999px; font-size: 20px; font-weight: 700; width: fit-content; }
-  .badge-amber { background: rgba(245,158,11,0.18); color: #FBBF24; border: 1px solid rgba(251,191,36,0.4); }
+  .badge-amber { background: rgba(245,158,11,0.18); color: ${secondary}; border: 1px solid rgba(251,191,36,0.4); }
   .badge-red { background: rgba(239,68,68,0.18); color: #FCA5A5; border: 1px solid rgba(248,113,113,0.4); }
   .badge-blue { background: rgba(59,130,246,0.18); color: #93C5FD; border: 1px solid rgba(96,165,250,0.4); }
 </style>
@@ -772,30 +872,12 @@ export function renderSceneHtml(scene, episode, options = {}) {
   <div class="canvas">
     <div class="bg-art">${renderBackdropSvg(backdropId)}</div>
     <div class="bg-grid"></div>
-    <div class="topbar">
-      <div class="brand-left">
-        <div class="hoon-badge">
-          <span class="btxt">หุ้นร้อน</span>
-          <span class="bsub">INSIDE</span>
-        </div>
-        <div class="section-pill">
-          <span class="section-dot"></span>
-          <span>${escHtml(scene.sectionTag || layoutMeta.name)}</span>
-        </div>
-      </div>
-      ${sponsorBlock}
-    </div>
+    ${brandBlockHtml}
+    ${topWebsiteHtml}
+    ${sponsorHtml}
     <div class="stage">${bodyHtml}</div>
     ${subHtml}
-    <div class="lower-third">
-      <div class="lt-left">
-        <span class="lt-topic">${escHtml(episode.title || 'ส่องข่าวหุ้นเด่น')}</span>
-        <span class="lt-sep"></span>
-        <span class="lt-ticker">${escHtml(scene.tickerText || '')}</span>
-      </div>
-      <div class="lt-right"><span class="lt-site">hooninside.com</span></div>
-      <div class="progress-track"><div class="progress-fill"></div></div>
-    </div>
+    ${lowerThirdHtml}
   </div>
 
 <script>

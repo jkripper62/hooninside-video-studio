@@ -11,34 +11,60 @@
     "brandBadge": "หุ้นร้อน",
     "brandSub": "INSIDE",
     "website": "hooninside.com",
-    "sponsors": ["NER", "GUNKUL", "PT"],
+    "sponsors": [
+      { "id": "NER", "name": "NER", "url": "/assets/sponsors/logo_ner.png" },
+      { "id": "GUNKUL", "name": "GUNKUL", "url": "/assets/sponsors/logo_gunkul.png" },
+      { "id": "PT", "name": "PT", "url": "/assets/sponsors/logo_pt.png" }
+    ],
     "introPath": "data/templates/hoon-ron-inside/intro.mp4",
     "outroPath": "data/templates/hoon-ron-inside/outro.mp4",
-    "introDuration": 15.20,
-    "outroStartFromEnd": 15.04,
     "theme": {
       "primary": "#FF7A00",
       "secondary": "#FBBF24",
-      "bgBase": "#090C12"
+      "bgBase": "#090C12",
+      "bgGlow": "#1C1722"
+    },
+    "layoutConfig": {
+      "brandPosition": "top-left",
+      "sponsorPosition": "top-right",
+      "sponsorSize": "md",
+      "sponsorLabel": "สนับสนุนโดย",
+      "lowerThirdStyle": "bar",
+      "showWebsiteBadge": true
     }
   },
   {
-    "id": "hoon-ron-vertical",
-    "name": "หุ้นร้อน Shorts / Reels (9:16)",
-    "shortName": "Shorts 9:16",
-    "aspectRatio": "9:16",
-    "width": 1080,
-    "height": 1920,
+    "id": "khao-ded-weekend",
+    "name": "ข่าวเด็ดสุดสัปดาห์ (16:9)",
+    "shortName": "ข่าวเด็ดสุดสัปดาห์",
+    "aspectRatio": "16:9",
+    "width": 1920,
+    "height": 1080,
     "fps": 25,
-    "status": "planned",
-    "brandBadge": "หุ้นร้อน",
-    "brandSub": "SHORTS",
+    "status": "active",
+    "brandBadge": "ข่าวเด็ด",
+    "brandSub": "สุดสัปดาห์",
     "website": "hooninside.com",
-    "sponsors": ["NER", "GUNKUL", "PT"],
+    "sponsors": [
+      { "id": "PT", "name": "PT", "url": "/assets/sponsors/logo_pt.png" },
+      { "id": "NER", "name": "NER", "url": "/assets/sponsors/logo_ner.png" },
+      { "id": "GUNKUL", "name": "GUNKUL", "url": "/assets/sponsors/logo_gunkul.png" }
+    ],
+    "introPath": "data/templates/khao-ded-weekend/intro.mp4",
+    "outroPath": "data/templates/hoon-ron-inside/outro.mp4",
     "theme": {
-      "primary": "#FF7A00",
-      "secondary": "#FBBF24",
-      "bgBase": "#090C12"
+      "primary": "#0EA5E9",
+      "secondary": "#FACC15",
+      "bgBase": "#0B192C",
+      "bgGlow": "#15345B"
+    },
+    "layoutConfig": {
+      "brandPosition": "top-left",
+      "sponsorPosition": "bottom-right",
+      "sponsorSize": "md",
+      "sponsorLabel": "ผู้สนับสนุน",
+      "lowerThirdStyle": "minimal",
+      "showWebsiteBadge": true
     }
   },
   {
@@ -49,15 +75,30 @@
     "width": 1920,
     "height": 1080,
     "fps": 25,
-    "status": "planned",
+    "status": "active",
     "brandBadge": "CORPORATE",
     "brandSub": "INSIDE",
     "website": "hooninside.com",
-    "sponsors": ["NER", "GUNKUL", "PT"],
+    "sponsors": [
+      { "id": "NER", "name": "NER", "url": "/assets/sponsors/logo_ner.png" },
+      { "id": "GUNKUL", "name": "GUNKUL", "url": "/assets/sponsors/logo_gunkul.png" },
+      { "id": "PT", "name": "PT", "url": "/assets/sponsors/logo_pt.png" }
+    ],
+    "introPath": "",
+    "outroPath": "",
     "theme": {
       "primary": "#2563EB",
       "secondary": "#60A5FA",
-      "bgBase": "#080D18"
+      "bgBase": "#080D18",
+      "bgGlow": "#122240"
+    },
+    "layoutConfig": {
+      "brandPosition": "top-left",
+      "sponsorPosition": "top-right",
+      "sponsorSize": "md",
+      "sponsorLabel": "สนับสนุนโดย",
+      "lowerThirdStyle": "bar",
+      "showWebsiteBadge": true
     }
   }
 ]

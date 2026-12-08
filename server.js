@@ -9,6 +9,8 @@ import { getToolPaths, probeAudio, extractWaveformPeaks } from './lib/media-tool
 import {
   ensureDataDirs,
   loadShowTemplates,
+  upsertShowTemplate,
+  deleteShowTemplate,
   listEpisodes,
   loadEpisode,
   saveEpisode,
@@ -48,6 +50,7 @@ app.use(express.json({ limit: '15mb' }));
 
 // Static assets & shared WYSIWYG scene renderer
 app.use('/shared', express.static(path.join(ROOT, 'shared')));
+app.use('/template-media', express.static(path.join(ROOT, 'data', 'templates', 'uploads')));
 app.use(express.static(path.join(ROOT, 'public')));
 
 // Serve episode audio & News Insert images safely
@@ -119,6 +122,84 @@ app.get('/api/health', (_req, res) => {
 
 app.get('/api/templates', (_req, res) => {
   res.json({ templates: loadShowTemplates() });
+});
+
+app.post('/api/templates', (req, res) => {
+  try {
+    const out = upsertShowTemplate(req.body || {});
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/templates/:id', (req, res) => {
+  try {
+    const out = upsertShowTemplate({ ...(req.body || {}), id: req.params.id });
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/templates/:id', (req, res) => {
+  try {
+    const templates = deleteShowTemplate(req.params.id);
+    res.json({ ok: true, templates });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/templates/:id/sponsor-logo', upload.single('logo'), (req, res) => {
+  try {
+    const list = loadShowTemplates();
+    const tpl = list.find(t => t.id === req.params.id);
+    if (!tpl) return res.status(404).json({ error: 'ไม่พบเทมเพลตนี้' });
+    if (!req.file) return res.status(400).json({ error: 'กรุณาเลือกไฟล์โลโก้' });
+
+    const ext = (path.extname(req.file.originalname || '.png') || '.png').toLowerCase();
+    const sponsorName = String(req.body?.name || path.basename(req.file.originalname || 'SPONSOR', ext)).trim().slice(0, 30);
+    const spId = sponsorName.toUpperCase().replace(/[^A-Z0-9ก-๙_-]/g, '').slice(0, 18) || ('SP_' + Date.now().toString(36));
+    const fileName = `sp_${tpl.id}_${Date.now()}${ext}`;
+    const uploadsDir = path.join(ROOT, 'data', 'templates', 'uploads');
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    fs.renameSync(req.file.path, path.join(uploadsDir, fileName));
+
+    const sponsors = Array.isArray(tpl.sponsors) ? tpl.sponsors.map(s => (typeof s === 'string' ? { id: s, name: s, url: `/assets/sponsors/logo_${s.toLowerCase()}.png` } : s)) : [];
+    sponsors.push({ id: spId, name: sponsorName, url: `/template-media/${fileName}` });
+    tpl.sponsors = sponsors;
+
+    const out = upsertShowTemplate(tpl);
+    res.json(out);
+  } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch {} }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/templates/:id/media', upload.single('video'), (req, res) => {
+  try {
+    const list = loadShowTemplates();
+    const tpl = list.find(t => t.id === req.params.id);
+    if (!tpl) return res.status(404).json({ error: 'ไม่พบเทมเพลตนี้' });
+    if (!req.file) return res.status(400).json({ error: 'กรุณาเลือกไฟล์วิดีโอ (.mp4)' });
+
+    const kind = req.body?.kind === 'outro' ? 'outro' : 'intro';
+    const tplDir = path.join(ROOT, 'data', 'templates', tpl.id);
+    fs.mkdirSync(tplDir, { recursive: true });
+    const dest = path.join(tplDir, `${kind}.mp4`);
+    fs.renameSync(req.file.path, dest);
+
+    if (kind === 'intro') tpl.introPath = `data/templates/${tpl.id}/intro.mp4`;
+    else tpl.outroPath = `data/templates/${tpl.id}/outro.mp4`;
+
+    const out = upsertShowTemplate(tpl);
+    res.json(out);
+  } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch {} }
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.get('/api/settings', (_req, res) => {

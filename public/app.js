@@ -14,8 +14,10 @@ const SPONSOR_LOGOS = {
 };
 
 const state = {
-  view: 'starter', // 'starter' | 'studio'
+  view: 'starter', // 'starter' | 'studio' | 'templates'
   templates: [],
+  selectedTemplateId: 'khao-ded-weekend',
+  tplDraft: null,
   episodesList: [],
   episode: null,
   selectedSceneId: null,
@@ -197,6 +199,20 @@ function getActiveSubtitleText(timeSec) {
   return sub ? sub.text : '';
 }
 
+function getActiveTemplate(templateId) {
+  return state.templates.find(t => t.id === templateId) || state.templates[0] || null;
+}
+
+function getSponsorLogoMapForTemplate(tpl) {
+  const map = { ...SPONSOR_LOGOS };
+  for (const sp of (tpl?.sponsors || [])) {
+    if (sp && typeof sp === 'object' && sp.id && sp.url) {
+      map[sp.id] = sp.url;
+    }
+  }
+  return map;
+}
+
 function updatePreviewIframe(forceReplay = false) {
   const frame = document.getElementById('previewIframe');
   const outer = document.getElementById('previewFrameOuter');
@@ -208,6 +224,7 @@ function updatePreviewIframe(forceReplay = false) {
   const sc = getSelectedScene();
   if (!sc) return;
 
+  const tpl = getActiveTemplate(state.episode.templateId);
   const scIdx = state.episode.scenes.findIndex(s => s.id === sc.id);
   const progressPct = state.episode.scenes.length > 0
     ? Math.round(((scIdx + 1) / state.episode.scenes.length) * 100)
@@ -217,6 +234,9 @@ function updatePreviewIframe(forceReplay = false) {
   const renderKey = JSON.stringify({
     sc,
     title: state.episode.title,
+    tplId: tpl?.id,
+    tplUpdated: tpl?.layoutConfig,
+    tplTheme: tpl?.theme,
     renderMode: state.renderMode,
     subText,
   });
@@ -227,9 +247,10 @@ function updatePreviewIframe(forceReplay = false) {
       autoPlay: true,
       renderMode: state.renderMode,
       progressPct,
-      sponsorLogos: SPONSOR_LOGOS,
+      sponsorLogos: getSponsorLogoMapForTemplate(tpl),
       newsImageSrc: sc.newsInsert?.url || '',
       subtitlePreviewText: subText,
+      template: tpl,
     });
   }
 }
@@ -404,6 +425,9 @@ function renderTopBar(isStarter = false) {
           <span class="pill pill-orange">16:9 Broadcast Motion</span>
         </div>
         <div class="topbar-group">
+          <button id="openTemplatesBtn" class="btn">
+            ${icon('grid', 15)} <span>จัดการเทมเพลต</span>
+          </button>
           <span class="pill ${state.settings.hasApiKey ? 'pill-ok' : 'pill-warn'}">
             ${icon(state.settings.hasApiKey ? 'check' : 'shield_alert', 14)}
             <span>${state.settings.hasApiKey ? `${escHtml(state.settings.provider || 'gemini').toUpperCase()} · ${escHtml(state.settings.model)}` : 'ยังไม่ได้ใส่ API Key'}</span>
@@ -428,7 +452,10 @@ function renderTopBar(isStarter = false) {
         </button>
         <div class="brand-icon-box">${icon('studio', 17)}</div>
         <input id="epTitleInput" class="ep-title-input" type="text" value="${escHtml(ep.title)}" />
-        <span class="pill">${escHtml(tpl?.shortName || 'หุ้นร้อน INSIDE')} 16:9</span>
+        <select id="studioTemplateSelect" class="select-inline" title="เปลี่ยนเทมเพลตรายการของตอนนี้ทันที">
+          ${state.templates.map(t => `<option value="${escHtml(t.id)}" ${ep.templateId === t.id ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}
+        </select>
+        <button id="openTemplatesBtn" class="btn btn-sm btn-ghost" title="ปรับแก้สี ตำแหน่งสปอนเซอร์ หรือสร้างเทมเพลตใหม่">${icon('grid', 14)} <span>แก้เทมเพลต</span></button>
       </div>
 
       <div class="topbar-group">
@@ -800,12 +827,14 @@ function renderInspectorHtml() {
       </div>
       <div class="two-col">
         <div>
-          <label class="field-label">สปอนเซอร์มุมขวา</label>
+          <label class="field-label">สปอนเซอร์ / โฆษณา</label>
           <select id="scSponsorSelect" class="select">
-            <option value="NER" ${sc.sponsor === 'NER' ? 'selected' : ''}>NER</option>
-            <option value="GUNKUL" ${sc.sponsor === 'GUNKUL' ? 'selected' : ''}>GUNKUL</option>
-            <option value="PT" ${sc.sponsor === 'PT' ? 'selected' : ''}>PT</option>
-            <option value="ALL" ${sc.sponsor === 'ALL' ? 'selected' : ''}>รวมทั้ง 3 แบรนด์</option>
+            ${(getActiveTemplate(state.episode.templateId)?.sponsors || []).map(sp => {
+              const id = typeof sp === 'string' ? sp : sp.id;
+              const name = typeof sp === 'string' ? sp : (sp.name || sp.id);
+              return `<option value="${escHtml(id)}" ${sc.sponsor === id ? 'selected' : ''}>${escHtml(name)}</option>`;
+            }).join('')}
+            <option value="ALL" ${sc.sponsor === 'ALL' ? 'selected' : ''}>รวมสปอนเซอร์ทั้งหมด</option>
             <option value="NONE" ${sc.sponsor === 'NONE' ? 'selected' : ''}>ไม่แสดง</option>
           </select>
         </div>
@@ -879,6 +908,257 @@ function renderInspectorDom() {
   if (!el) return;
   el.innerHTML = renderInspectorHtml();
   bindInspectorEvents();
+}
+
+// ==========================================
+// TEMPLATE STUDIO VIEW (จัดการเทมเพลตรายการแบบละเอียด)
+// ==========================================
+function ensureTplDraft() {
+  if (!state.tplDraft || state.tplDraft.id !== state.selectedTemplateId) {
+    const found = state.templates.find(t => t.id === state.selectedTemplateId) || state.templates[0];
+    if (found) state.tplDraft = structuredClone(found);
+  }
+  return state.tplDraft;
+}
+
+function updateTemplatePreviewIframe() {
+  const frame = document.getElementById('tplPreviewIframe');
+  const outer = document.getElementById('tplPreviewOuter');
+  const tpl = state.tplDraft;
+  if (!frame || !outer || !tpl) return;
+  frame.style.transform = `scale(${outer.clientWidth / 1920})`;
+
+  const firstSp = tpl.sponsors?.[0];
+  const spId = typeof firstSp === 'string' ? firstSp : (firstSp?.id || 'PT');
+  const demoScene = {
+    id: 'tpl_preview',
+    layout: 'kpi_bar_chart',
+    sectionTag: tpl.shortName || 'ตัวอย่างซีนรายการ',
+    sponsor: spId,
+    backdrop: 'skyline',
+    motionPreset: 'minimal',
+    tickerText: 'ตัวอย่างข้อความวิ่ง Lower-Third แสดงผลจริงตามการตั้งค่าเทมเพลตนี้',
+    data: {
+      badgeText: 'สรุปตัวเลขสำคัญ',
+      heroIcon: 'trend_up',
+      heroTone: 'green',
+      heroLabel: 'กำไรสุทธิไตรมาส 3 (ตัวอย่าง)',
+      heroValue: '+37,800',
+      heroUnit: 'ล้านบาท (เทียบช่วงเดียวกันปีก่อน)',
+      bullets: [
+        { label: 'สถานะเทมเพลต', value: tpl.shortName || tpl.name, tone: 'orange' },
+        { label: 'ตำแหน่งโฆษณา', value: tpl.layoutConfig?.sponsorPosition || 'top-right', tone: 'blue' },
+      ],
+      chartTitle: 'กราฟตัวอย่างแสดงโทนสีรายการ',
+      chartSub: 'ปรับสี ตำแหน่งสปอนเซอร์ และแถบล่างได้แบบเรียลไทม์',
+      bars: [
+        { label: 'ไตรมาส 1', value: 28, display: '28.0', tone: 'slate' },
+        { label: 'ไตรมาส 2', value: 33, display: '33.5', tone: 'gold' },
+        { label: 'ไตรมาส 3', value: 37.8, display: '37.8', tone: 'green' },
+      ],
+    },
+  };
+  frame.srcdoc = renderSceneHtml(demoScene, { title: tpl.shortName || tpl.name }, {
+    autoPlay: false,
+    renderMode: 'fast',
+    progressPct: 68,
+    sponsorLogos: getSponsorLogoMapForTemplate(tpl),
+    template: tpl,
+  });
+}
+
+function renderTemplateStudioView() {
+  const tpl = ensureTplDraft();
+  if (!tpl) return '';
+  const lc = tpl.layoutConfig || {};
+  const th = tpl.theme || {};
+  const sponsors = Array.isArray(tpl.sponsors) ? tpl.sponsors : [];
+
+  return `
+    <header class="topbar">
+      <div class="topbar-group">
+        <button id="tplBackBtn" class="btn btn-ghost">${icon('back', 16)} <span>${state.episode ? 'กลับสตูดิโอ' : 'หน้าแรก'}</span></button>
+        <div class="brand-icon-box">${icon('grid', 17)}</div>
+        <span style="font-weight:700; font-size:15px;">จัดการเทมเพลตรายการ (Template Studio)</span>
+      </div>
+      <div class="topbar-group">
+        <button id="tplNewBtn" class="btn">${icon('plus', 15)} <span>สร้างรายการใหม่</span></button>
+        <button id="tplSaveBtn" class="btn btn-primary">${icon('check', 15)} <span>บันทึกเทมเพลต</span></button>
+      </div>
+    </header>
+
+    <div class="tpl-studio-grid">
+      <!-- Left: Template List -->
+      <aside class="left-rail">
+        <div class="rail-body">
+          <div style="font-size:12px; font-weight:600; color:var(--ink-secondary); margin-bottom:4px;">เทมเพลตทั้งหมด (${state.templates.length})</div>
+          ${state.templates.map(t => `
+            <button class="scene-item ${t.id === tpl.id ? 'active' : ''}" data-tpl-select="${escHtml(t.id)}">
+              <div class="scene-item-top">
+                <span style="display:inline-flex; align-items:center; gap:6px;">
+                  <span style="width:10px; height:10px; border-radius:50%; background:${escHtml(t.theme?.primary || '#FF7A00')};"></span>
+                  <span>${escHtml(t.aspectRatio || '16:9')}</span>
+                </span>
+                <span>${(t.sponsors || []).length} สปอนเซอร์</span>
+              </div>
+              <div class="scene-item-title">${escHtml(t.name)}</div>
+              <div style="font-size:11px; color:var(--ink-muted);">โฆษณา: ${escHtml(t.layoutConfig?.sponsorPosition || 'top-right')}</div>
+            </button>
+          `).join('')}
+        </div>
+      </aside>
+
+      <!-- Center: Live WYSIWYG Template Preview -->
+      <main class="center-stage">
+        <div class="preview-wrap" style="padding:20px;">
+          <div id="tplPreviewOuter" class="preview-frame-outer" style="max-width:860px;">
+            <iframe id="tplPreviewIframe" class="preview-iframe" title="พรีวิวเทมเพลตรายการ"></iframe>
+          </div>
+          <div class="transport-bar" style="max-width:860px;">
+            <span style="font-size:13px; font-weight:600; color:var(--ink-secondary);">พรีวิวสดแบบ 1920×1080 — ทุกการปรับสี ตำแหน่งโฆษณา และแถบด้านล่างจะอัปเดตทันที</span>
+            ${state.templates.length > 1 ? `<button id="tplDeleteBtn" class="btn btn-sm btn-ghost">${icon('trash', 13)} <span>ลบเทมเพลตนี้</span></button>` : ''}
+          </div>
+        </div>
+      </main>
+
+      <!-- Right: Detailed Template Controls -->
+      <aside class="right-inspector">
+        <section class="insp-section">
+          <div class="insp-title"><div class="insp-title-left">${icon('studio', 15)} <span>ข้อมูลรายการ</span></div></div>
+          <div>
+            <label class="field-label">ชื่อเทมเพลตรายการ</label>
+            <input id="tplNameInp" class="input" value="${escHtml(tpl.name || '')}" />
+          </div>
+          <div class="two-col">
+            <div>
+              <label class="field-label">ป้ายแบรนด์หลัก</label>
+              <input id="tplBadgeInp" class="input" value="${escHtml(tpl.brandBadge || '')}" placeholder="เช่น ข่าวเด็ด" />
+            </div>
+            <div>
+              <label class="field-label">ป้ายแบรนด์รอง</label>
+              <input id="tplSubInp" class="input" value="${escHtml(tpl.brandSub || '')}" placeholder="เช่น สุดสัปดาห์" />
+            </div>
+          </div>
+          <div>
+            <label class="field-label">เว็บไซต์ประจำรายการ</label>
+            <input id="tplSiteInp" class="input" value="${escHtml(tpl.website || '')}" />
+          </div>
+        </section>
+
+        <section class="insp-section">
+          <div class="insp-title"><div class="insp-title-left">${icon('sparkles', 15)} <span>โทนสีประจำรายการ</span></div></div>
+          <div class="two-col">
+            <div>
+              <label class="field-label">สีหลัก (Primary)</label>
+              <div class="color-field"><input id="tplColPrimary" type="color" value="${escHtml(th.primary || '#0EA5E9')}" /><span class="color-hex tabular">${escHtml(th.primary || '#0EA5E9')}</span></div>
+            </div>
+            <div>
+              <label class="field-label">สีรอง (Secondary)</label>
+              <div class="color-field"><input id="tplColSecondary" type="color" value="${escHtml(th.secondary || '#FACC15')}" /><span class="color-hex tabular">${escHtml(th.secondary || '#FACC15')}</span></div>
+            </div>
+            <div>
+              <label class="field-label">พื้นหลังหลัก</label>
+              <div class="color-field"><input id="tplColBg" type="color" value="${escHtml(th.bgBase || '#0B192C')}" /><span class="color-hex tabular">${escHtml(th.bgBase || '#0B192C')}</span></div>
+            </div>
+            <div>
+              <label class="field-label">แสงพื้นหลัง (Glow)</label>
+              <div class="color-field"><input id="tplColGlow" type="color" value="${escHtml(th.bgGlow || '#15345B')}" /><span class="color-hex tabular">${escHtml(th.bgGlow || '#15345B')}</span></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="insp-section">
+          <div class="insp-title"><div class="insp-title-left">${icon('layers', 15)} <span>ตำแหน่งโฆษณา &amp; กรอบรายการ</span></div></div>
+          <div class="two-col">
+            <div>
+              <label class="field-label">ตำแหน่งโลโก้โฆษณา</label>
+              <select id="tplSpPosSel" class="select">
+                <option value="top-right" ${lc.sponsorPosition === 'top-right' ? 'selected' : ''}>มุมขวาบน</option>
+                <option value="bottom-right" ${lc.sponsorPosition === 'bottom-right' ? 'selected' : ''}>มุมขวาล่าง</option>
+                <option value="top-left" ${lc.sponsorPosition === 'top-left' ? 'selected' : ''}>มุมซ้ายบน</option>
+                <option value="bottom-left" ${lc.sponsorPosition === 'bottom-left' ? 'selected' : ''}>มุมซ้ายล่าง</option>
+                <option value="none" ${lc.sponsorPosition === 'none' ? 'selected' : ''}>ซ่อนโฆษณา</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">ขนาดกล่องโฆษณา</label>
+              <select id="tplSpSizeSel" class="select">
+                <option value="sm" ${lc.sponsorSize === 'sm' ? 'selected' : ''}>เล็ก (Compact)</option>
+                <option value="md" ${(lc.sponsorSize || 'md') === 'md' ? 'selected' : ''}>กลาง (มาตรฐาน)</option>
+                <option value="lg" ${lc.sponsorSize === 'lg' ? 'selected' : ''}>ใหญ่ (เด่นชัด)</option>
+              </select>
+            </div>
+          </div>
+          <div class="two-col">
+            <div>
+              <label class="field-label">ตำแหน่งป้ายชื่อรายการ</label>
+              <select id="tplBrandPosSel" class="select">
+                <option value="top-left" ${(lc.brandPosition || 'top-left') === 'top-left' ? 'selected' : ''}>มุมซ้ายบน</option>
+                <option value="bottom-left" ${lc.brandPosition === 'bottom-left' ? 'selected' : ''}>มุมซ้ายล่าง</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">สไตล์แถบ Lower-Third</label>
+              <select id="tplLtStyleSel" class="select">
+                <option value="bar" ${(lc.lowerThirdStyle || 'bar') === 'bar' ? 'selected' : ''}>แถบเต็ม (หุ้นร้อน)</option>
+                <option value="minimal" ${lc.lowerThirdStyle === 'minimal' ? 'selected' : ''}>แคปชั่นเรียบ (ข่าวเด็ด)</option>
+                <option value="hidden" ${lc.lowerThirdStyle === 'hidden' ? 'selected' : ''}>ซ่อนแถบล่าง</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label class="field-label">ข้อความหน้าโลโก้โฆษณา (เว้นว่างเพื่อโชว์เฉพาะโลโก้)</label>
+            <input id="tplSpLabelInp" class="input" value="${escHtml(lc.sponsorLabel ?? 'สนับสนุนโดย')}" placeholder="เช่น สนับสนุนโดย" />
+          </div>
+          <label style="display:inline-flex; align-items:center; gap:7px; font-size:12px; font-weight:600; cursor:pointer;">
+            <input id="tplShowSiteCb" type="checkbox" ${lc.showWebsiteBadge !== false ? 'checked' : ''} />
+            <span>แสดงป้ายเว็บไซต์ (${escHtml(tpl.website || 'hooninside.com')})</span>
+          </label>
+        </section>
+
+        <section class="insp-section">
+          <div class="insp-title"><div class="insp-title-left">${icon('image', 15)} <span>โลโก้สปอนเซอร์ / โฆษณา (${sponsors.length})</span></div></div>
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            ${sponsors.map((sp, idx) => {
+              const id = typeof sp === 'string' ? sp : sp.id;
+              const name = typeof sp === 'string' ? sp : (sp.name || sp.id);
+              const url = typeof sp === 'string' ? `/assets/sponsors/logo_${sp.toLowerCase()}.png` : sp.url;
+              return `
+                <div class="sp-mgr-row">
+                  <div style="display:flex; align-items:center; gap:8px;">
+                    <img src="${escHtml(url)}" class="sp-mgr-thumb" alt="${escHtml(name)}" />
+                    <span style="font-weight:600; font-size:13px;">${escHtml(name)}</span>
+                  </div>
+                  <button class="btn btn-sm btn-ghost tpl-del-sp-btn" data-sp-idx="${idx}" title="ลบโลโก้นี้">${icon('trash', 13)}</button>
+                </div>
+              `;
+            }).join('')}
+          </div>
+          <div style="display:grid; grid-template-columns: 1fr auto; gap:6px; align-items:center; margin-top:4px;">
+            <input id="newSponsorNameInp" class="input" placeholder="ชื่อแบรนด์ใหม่ เช่น PTT" />
+            <label class="btn btn-sm btn-soft-orange" style="cursor:pointer;">
+              ${icon('upload_audio', 13)} <span>อัปโหลดโลโก้</span>
+              <input id="newSponsorLogoFile" type="file" accept="image/*" class="hidden" />
+            </label>
+          </div>
+        </section>
+
+        <section class="insp-section">
+          <div class="insp-title"><div class="insp-title-left">${icon('film', 15)} <span>Intro / Outro ประจำรายการ</span></div></div>
+          <div style="display:flex; flex-direction:column; gap:8px; font-size:12px;">
+            <div class="sp-mgr-row">
+              <span><strong>Intro:</strong> ${tpl.introPath ? 'พร้อมใช้งาน' : 'ยังไม่มี'}</span>
+              <label class="btn btn-sm" style="cursor:pointer;">อัปโหลด .mp4<input id="tplIntroFile" type="file" accept="video/mp4" class="hidden" /></label>
+            </div>
+            <div class="sp-mgr-row">
+              <span><strong>Outro:</strong> ${tpl.outroPath ? 'พร้อมใช้งาน' : 'ยังไม่มี'}</span>
+              <label class="btn btn-sm" style="cursor:pointer;">อัปโหลด .mp4<input id="tplOutroFile" type="file" accept="video/mp4" class="hidden" /></label>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </div>
+  `;
 }
 
 // ==========================================
@@ -1632,6 +1912,18 @@ function bindGlobalEvents() {
     renderApp();
   });
 
+  document.getElementById('openTemplatesBtn')?.addEventListener('click', () => {
+    state.selectedTemplateId = state.episode?.templateId || state.uploadTemplateId || state.templates[0]?.id || 'khao-ded-weekend';
+    state.tplDraft = null;
+    state.view = 'templates';
+    renderApp();
+  });
+
+  if (state.view === 'templates') {
+    bindTemplateStudioEvents();
+    return;
+  }
+
   if (state.view === 'starter') {
     const dz = document.getElementById('audioDropzone');
     const fi = document.getElementById('audioFileInput');
@@ -1779,6 +2071,14 @@ function bindGlobalEvents() {
     state.episode.title = e.target.value;
     scheduleAutoSave();
     updatePreviewIframe(false);
+  });
+
+  document.getElementById('studioTemplateSelect')?.addEventListener('change', (e) => {
+    state.episode.templateId = e.target.value;
+    scheduleAutoSave();
+    renderInspectorDom();
+    updatePreviewIframe(true);
+    showToast('เปลี่ยนเทมเพลตรายการเรียบร้อย');
   });
 
   document.getElementById('renderModeSelect')?.addEventListener('change', (e) => {
@@ -1949,14 +2249,195 @@ function bindGlobalEvents() {
   bindInspectorEvents();
 }
 
+function bindTemplateStudioEvents() {
+  const tpl = state.tplDraft;
+  if (!tpl) return;
+
+  document.getElementById('tplBackBtn')?.addEventListener('click', () => {
+    state.view = state.episode ? 'studio' : 'starter';
+    renderApp();
+  });
+
+  document.querySelectorAll('[data-tpl-select]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.selectedTemplateId = btn.dataset.tplSelect;
+      state.tplDraft = null;
+      renderApp();
+    });
+  });
+
+  document.getElementById('tplNewBtn')?.addEventListener('click', async () => {
+    const newTpl = {
+      id: 'show_' + Date.now().toString(36),
+      name: 'รายการใหม่ (16:9)',
+      shortName: 'รายการใหม่',
+      brandBadge: 'รายการใหม่',
+      brandSub: 'LIVE',
+      website: 'hooninside.com',
+      sponsors: [
+        { id: 'NER', name: 'NER', url: '/assets/sponsors/logo_ner.png' },
+        { id: 'GUNKUL', name: 'GUNKUL', url: '/assets/sponsors/logo_gunkul.png' },
+        { id: 'PT', name: 'PT', url: '/assets/sponsors/logo_pt.png' },
+      ],
+      theme: { primary: '#10B981', secondary: '#FACC15', bgBase: '#0A1622', bgGlow: '#132C40' },
+      layoutConfig: {
+        brandPosition: 'top-left',
+        sponsorPosition: 'bottom-right',
+        sponsorSize: 'md',
+        sponsorLabel: 'สนับสนุนโดย',
+        lowerThirdStyle: 'minimal',
+        showWebsiteBadge: true,
+      },
+    };
+    try {
+      const res = await api('/api/templates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newTpl),
+      });
+      state.templates = res.templates;
+      state.selectedTemplateId = res.template.id;
+      state.tplDraft = structuredClone(res.template);
+      renderApp();
+      showToast('สร้างเทมเพลตรายการใหม่แล้ว');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  document.getElementById('tplSaveBtn')?.addEventListener('click', async () => {
+    try {
+      const res = await api(`/api/templates/${tpl.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(tpl),
+      });
+      state.templates = res.templates;
+      state.tplDraft = structuredClone(res.template);
+      renderApp();
+      showToast(`บันทึกเทมเพลต "${res.template.name}" เรียบร้อย`);
+    } catch (err) {
+      showToast(`บันทึกไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
+  document.getElementById('tplDeleteBtn')?.addEventListener('click', async () => {
+    try {
+      const res = await api(`/api/templates/${tpl.id}`, { method: 'DELETE' });
+      state.templates = res.templates;
+      state.selectedTemplateId = state.templates[0]?.id;
+      state.tplDraft = null;
+      renderApp();
+      showToast('ลบเทมเพลตเรียบร้อย');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  const liveRefresh = () => updateTemplatePreviewIframe();
+  document.getElementById('tplNameInp')?.addEventListener('input', (e) => { tpl.name = e.target.value; tpl.shortName = e.target.value.replace(/\s*\(.*?\)\s*/g, '').trim() || e.target.value; liveRefresh(); });
+  document.getElementById('tplBadgeInp')?.addEventListener('input', (e) => { tpl.brandBadge = e.target.value; liveRefresh(); });
+  document.getElementById('tplSubInp')?.addEventListener('input', (e) => { tpl.brandSub = e.target.value; liveRefresh(); });
+  document.getElementById('tplSiteInp')?.addEventListener('input', (e) => { tpl.website = e.target.value; liveRefresh(); });
+
+  const bindColor = (id, key) => {
+    document.getElementById(id)?.addEventListener('input', (e) => {
+      tpl.theme = tpl.theme || {};
+      tpl.theme[key] = e.target.value;
+      const span = e.target.parentElement?.querySelector('.color-hex');
+      if (span) span.textContent = e.target.value;
+      liveRefresh();
+    });
+  };
+  bindColor('tplColPrimary', 'primary');
+  bindColor('tplColSecondary', 'secondary');
+  bindColor('tplColBg', 'bgBase');
+  bindColor('tplColGlow', 'bgGlow');
+
+  const bindLc = (id, key, prop = 'value') => {
+    document.getElementById(id)?.addEventListener('change', (e) => {
+      tpl.layoutConfig = tpl.layoutConfig || {};
+      tpl.layoutConfig[key] = e.target[prop];
+      liveRefresh();
+    });
+  };
+  bindLc('tplSpPosSel', 'sponsorPosition');
+  bindLc('tplSpSizeSel', 'sponsorSize');
+  bindLc('tplBrandPosSel', 'brandPosition');
+  bindLc('tplLtStyleSel', 'lowerThirdStyle');
+  bindLc('tplShowSiteCb', 'showWebsiteBadge', 'checked');
+  document.getElementById('tplSpLabelInp')?.addEventListener('input', (e) => {
+    tpl.layoutConfig = tpl.layoutConfig || {};
+    tpl.layoutConfig.sponsorLabel = e.target.value;
+    liveRefresh();
+  });
+
+  document.querySelectorAll('.tpl-del-sp-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      tpl.sponsors.splice(Number(btn.dataset.spIdx), 1);
+      renderApp();
+    });
+  });
+
+  document.getElementById('newSponsorLogoFile')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const name = document.getElementById('newSponsorNameInp')?.value?.trim() || file.name.replace(/\.[^.]+$/, '');
+    const fd = new FormData();
+    fd.append('logo', file);
+    fd.append('name', name);
+    try {
+      // Ensure template is saved before uploading logo
+      await api(`/api/templates/${tpl.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(tpl) });
+      const res = await api(`/api/templates/${tpl.id}/sponsor-logo`, { method: 'POST', body: fd });
+      state.templates = res.templates;
+      state.tplDraft = structuredClone(res.template);
+      renderApp();
+      showToast(`เพิ่มโลโก้สปอนเซอร์ "${name}" เรียบร้อย`);
+    } catch (err) {
+      showToast(`อัปโหลดโลโก้ไม่สำเร็จ: ${err.message}`);
+    }
+  });
+
+  const bindMediaUpload = (inputId, kind) => {
+    document.getElementById(inputId)?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('video', file);
+      fd.append('kind', kind);
+      try {
+        await api(`/api/templates/${tpl.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(tpl) });
+        const res = await api(`/api/templates/${tpl.id}/media`, { method: 'POST', body: fd });
+        state.templates = res.templates;
+        state.tplDraft = structuredClone(res.template);
+        renderApp();
+        showToast(`อัปโหลดไฟล์ ${kind.toUpperCase()} เรียบร้อย`);
+      } catch (err) {
+        showToast(`อัปโหลดไม่สำเร็จ: ${err.message}`);
+      }
+    });
+  };
+  bindMediaUpload('tplIntroFile', 'intro');
+  bindMediaUpload('tplOutroFile', 'outro');
+}
+
 function renderApp() {
-  const html = (state.view === 'starter' ? renderStarterView() : renderStudioView()) + renderModals();
-  appEl.innerHTML = html;
+  const mainHtml = state.view === 'starter'
+    ? renderStarterView()
+    : state.view === 'templates'
+      ? renderTemplateStudioView()
+      : renderStudioView();
+  appEl.innerHTML = mainHtml + renderModals();
   bindGlobalEvents();
   if (state.view === 'studio') {
     requestAnimationFrame(() => {
       drawWaveform();
       updatePreviewIframe(true);
+    });
+  } else if (state.view === 'templates') {
+    requestAnimationFrame(() => {
+      updateTemplatePreviewIframe();
     });
   }
 }
@@ -1966,6 +2447,10 @@ window.addEventListener('resize', () => {
     drawWaveform();
     const frame = document.getElementById('previewIframe');
     const outer = document.getElementById('previewFrameOuter');
+    if (frame && outer) frame.style.transform = `scale(${outer.clientWidth / 1920})`;
+  } else if (state.view === 'templates') {
+    const frame = document.getElementById('tplPreviewIframe');
+    const outer = document.getElementById('tplPreviewOuter');
     if (frame && outer) frame.style.transform = `scale(${outer.clientWidth / 1920})`;
   }
 });
