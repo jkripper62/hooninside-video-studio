@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import express from 'express';
 import cors from 'cors';
 import multer from 'multer';
@@ -487,7 +488,17 @@ app.post('/api/episodes/:id/analyze', async (req, res) => {
     if (!fs.existsSync(audioPath)) return res.status(404).json({ error: 'ไฟล์เสียงไม่อยู่ในโฟลเดอร์งาน' });
 
     const ext = path.extname(ep.audioFileName).toLowerCase();
-    const mimeType = ext === '.m4a' ? 'audio/mp4' : ext === '.wav' ? 'audio/wav' : 'audio/mpeg';
+    const AUDIO_MIME_MAP = {
+      '.mp3': 'audio/mpeg',
+      '.m4a': 'audio/mp4',
+      '.mp4': 'audio/mp4',
+      '.wav': 'audio/wav',
+      '.ogg': 'audio/ogg',
+      '.webm': 'audio/webm',
+      '.aac': 'audio/aac',
+      '.flac': 'audio/flac',
+    };
+    const mimeType = AUDIO_MIME_MAP[ext] || 'audio/mpeg';
     const templates = loadShowTemplates();
     const tpl = templates.find(t => t.id === ep.templateId) || templates[0];
 
@@ -510,6 +521,7 @@ app.post('/api/episodes/:id/analyze', async (req, res) => {
     const saved = saveEpisode(ep);
     res.json({ episode: saved });
   } catch (err) {
+    console.error('[POST /api/episodes/:id/analyze]', err);
     res.status(500).json({ error: err.message || 'AI วิเคราะห์เสียงไม่สำเร็จ' });
   }
 });
@@ -1055,7 +1067,7 @@ app.post('/api/ai-lab/condense-prompt', async (req, res) => {
     const cfg = getActiveProviderConfig();
     if (cfg.provider === 'gemini' && cfg.apiKey) {
       const instruction = `Rewrite and condense the following AI ${kind} generation prompt into a single tight, vivid English prompt under ${limit - 80} characters. Preserve ALL key visual elements, subjects, camera motion, lighting, looping rules, and constraints. Output ONLY the condensed prompt text with no markdown or explanation.\n\nORIGINAL PROMPT:\n${raw}`;
-      const models = Array.from(new Set([cfg.model || 'gemini-3.8-flash', 'gemini-2.5-flash']));
+      const models = Array.from(new Set([cfg.model || 'gemini-2.5-flash', 'gemini-2.5-flash', 'gemini-2.0-flash']));
       for (const m of models) {
         const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`, {
           method: 'POST',
@@ -1145,7 +1157,7 @@ app.get('/api/motion/jobs/:jobId', (req, res) => {
 
 app.post('/api/motion/attach-to-episode', (req, res) => {
   try {
-    const { clipId, episodeId, sceneId } = req.body || {};
+    const { clipId, episodeId, sceneId, mode = 'overlay', startSec } = req.body || {};
     const clip = readMotionHistory().find(c => c.id === clipId);
     if (!clip) return res.status(404).json({ error: 'ไม่พบคลิปโมชั่นนี้' });
     const ep = loadEpisodeOrRespond(episodeId, res);
@@ -1154,21 +1166,228 @@ app.post('/api/motion/attach-to-episode', (req, res) => {
     if (!scenes.length) return res.status(400).json({ error: 'Episode นี้ยังไม่มีซีน' });
     const idx = sceneId ? scenes.findIndex(s => s.id === sceneId) : 0;
     const targetIdx = idx >= 0 ? idx : 0;
+    const targetScene = scenes[targetIdx];
 
     const srcFile = path.join(getMotionFilesDir(), path.basename(clip.fileName));
     if (!fs.existsSync(srcFile)) return res.status(404).json({ error: 'ไม่พบไฟล์คลิปโมชั่นบนดิสก์' });
     const videosDir = path.join(getEpisodeDir(ep.id), 'videos');
     fs.mkdirSync(videosDir, { recursive: true });
-    const destName = `${scenes[targetIdx].id}_motion_${Date.now()}${path.extname(clip.fileName)}`;
+    const destName = `${targetScene.id}_motion_${Date.now()}${path.extname(clip.fileName)}`;
     fs.copyFileSync(srcFile, path.join(videosDir, destName));
 
-    scenes[targetIdx].videoClip = {
+    if (mode === 'replace_bg') {
+      targetScene.videoClip = {
+        url: `/media/${ep.id}/videos/${destName}`,
+        modelId: `motion:${clip.templateId}`,
+      };
+      targetScene.layout = 'story_scene';
+      const saved = saveEpisode(ep);
+      return res.json({ ok: true, episode: saved, sceneId: targetScene.id });
+    }
+
+    // Default: attach as a separate removable, draggable, blend-mode Overlay Layer
+    if (!Array.isArray(ep.motionOverlays)) ep.motionOverlays = [];
+    const overlay = {
+      id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      clipId: clip.id,
       url: `/media/${ep.id}/videos/${destName}`,
-      modelId: `motion:${clip.templateId}`,
+      fileName: destName,
+      title: clip.title || clip.templateId || 'Motion Layer',
+      sceneId: targetScene.id,
+      startSec: Number.isFinite(Number(startSec)) ? Math.max(0, Number(startSec)) : Number(targetScene.start || 0),
+      durationSec: Math.max(1, Number(clip.duration || 5)),
+      x: 0,
+      y: 0,
+      scale: 1,
+      opacity: 1,
+      blendMode: clip.transparent ? 'normal' : 'screen',
+      transparent: Boolean(clip.transparent),
     };
-    scenes[targetIdx].layout = 'story_scene';
+    ep.motionOverlays.push(overlay);
     const saved = saveEpisode(ep);
-    res.json({ ok: true, episode: saved, sceneId: scenes[targetIdx].id });
+    res.json({ ok: true, episode: saved, sceneId: targetScene.id, overlay });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const ALLOWED_BLEND_MODES = new Set(['normal', 'screen', 'multiply', 'overlay', 'lighten', 'addition']);
+
+app.patch('/api/episodes/:id/motion-overlays/:overlayId', (req, res) => {
+  try {
+    const ep = loadEpisodeOrRespond(req.params.id, res);
+    if (!ep) return;
+    const list = Array.isArray(ep.motionOverlays) ? ep.motionOverlays : [];
+    const ov = list.find(o => o.id === req.params.overlayId);
+    if (!ov) return res.status(404).json({ error: 'ไม่พบ Motion Layer นี้' });
+    const body = req.body || {};
+    if (body.x !== undefined) ov.x = Number(body.x) || 0;
+    if (body.y !== undefined) ov.y = Number(body.y) || 0;
+    if (body.scale !== undefined) ov.scale = Math.max(0.2, Math.min(2.5, Number(body.scale) || 1));
+    if (body.opacity !== undefined) ov.opacity = Math.max(0.05, Math.min(1, Number(body.opacity) || 1));
+    if (body.blendMode && ALLOWED_BLEND_MODES.has(body.blendMode)) ov.blendMode = body.blendMode;
+    if (body.startSec !== undefined) ov.startSec = Math.max(0, Number(body.startSec) || 0);
+    if (body.durationSec !== undefined) ov.durationSec = Math.max(0.5, Number(body.durationSec) || 5);
+    if (body.title !== undefined) ov.title = String(body.title).slice(0, 120);
+    const saved = saveEpisode(ep);
+    res.json({ ok: true, episode: saved, overlay: ov });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/episodes/:id/motion-overlays/:overlayId', (req, res) => {
+  try {
+    const ep = loadEpisodeOrRespond(req.params.id, res);
+    if (!ep) return;
+    const list = Array.isArray(ep.motionOverlays) ? ep.motionOverlays : [];
+    const idx = list.findIndex(o => o.id === req.params.overlayId);
+    if (idx === -1) return res.status(404).json({ error: 'ไม่พบ Motion Layer นี้' });
+    list.splice(idx, 1);
+    ep.motionOverlays = list;
+    const saved = saveEpisode(ep);
+    res.json({ ok: true, episode: saved });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Talking Head / Facecam base video track upload & removal
+app.post('/api/episodes/:id/talking-head', upload.single('video'), (req, res) => {
+  try {
+    const ep = loadEpisodeOrRespond(req.params.id, res);
+    if (!ep) return;
+    if (!req.file) return res.status(400).json({ error: 'กรุณาเลือกไฟล์วิดีโอ (.mp4 / .mov / .webm)' });
+    validateUploadExt(req.file, ALLOWED_VIDEO_EXTS, 'วิดีโอ');
+    const ext = path.extname(req.file.originalname || '.mp4').toLowerCase() || '.mp4';
+    const vidName = `talking_head_${Date.now()}${ext}`;
+    const videosDir = path.join(getEpisodeDir(ep.id), 'videos');
+    fs.mkdirSync(videosDir, { recursive: true });
+    const fullPath = path.join(videosDir, vidName);
+    fs.renameSync(req.file.path, fullPath);
+
+    let probedDur = 0;
+    try {
+      const { ffprobe } = getToolPaths();
+      if (ffprobe) {
+        const out = execFileSync(ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', fullPath], { encoding: 'utf8' }).trim();
+        probedDur = Math.max(0, Number(out) || 0);
+      }
+    } catch {}
+
+    ep.talkingHead = {
+      url: `/media/${ep.id}/videos/${vidName}`,
+      fileName: vidName,
+      originalName: req.file.originalname || vidName,
+      duration: probedDur || ep.duration || 30,
+      muted: false,
+      opacity: 1,
+    };
+    if (probedDur > (ep.duration || 0)) {
+      ep.duration = +probedDur.toFixed(2);
+      if (ep.scenes?.length) {
+        ep.scenes[ep.scenes.length - 1].end = ep.duration;
+      }
+    }
+    const saved = saveEpisode(ep);
+    res.json({ ok: true, episode: saved, talkingHead: ep.talkingHead });
+  } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch {} }
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/episodes/:id/talking-head', (req, res) => {
+  try {
+    const ep = loadEpisodeOrRespond(req.params.id, res);
+    if (!ep) return;
+    delete ep.talkingHead;
+    const saved = saveEpisode(ep);
+    res.json({ ok: true, episode: saved });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Cut / Split scene at playhead
+app.post('/api/episodes/:id/scenes/:sceneId/split', (req, res) => {
+  try {
+    const ep = loadEpisodeOrRespond(req.params.id, res);
+    if (!ep) return;
+    const scenes = ep.scenes || [];
+    const idx = scenes.findIndex(s => s.id === req.params.sceneId);
+    if (idx === -1) return res.status(404).json({ error: 'ไม่พบซีนที่ต้องการตัดแบ่ง' });
+    const sc = scenes[idx];
+    const start = Number(sc.start || 0);
+    const end = Number(sc.end || start + 5);
+    const dur = end - start;
+    if (dur < 1.2) return res.status(400).json({ error: 'ซีนนี้สั้นเกินไปที่จะตัดแบ่ง (ต้องยาวอย่างน้อย 1.2 วินาที)' });
+
+    let splitAt = Number(req.body?.splitAtSec);
+    if (!Number.isFinite(splitAt) || splitAt <= start + 0.4 || splitAt >= end - 0.4) {
+      splitAt = +(start + dur / 2).toFixed(2);
+    } else {
+      splitAt = +splitAt.toFixed(2);
+    }
+
+    const clone = JSON.parse(JSON.stringify(sc));
+    clone.id = `sc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    clone.start = splitAt;
+    clone.end = end;
+    sc.end = splitAt;
+    scenes.splice(idx + 1, 0, clone);
+    ep.scenes = scenes;
+    const saved = saveEpisode(ep);
+    res.json({ ok: true, episode: saved, newSceneId: clone.id, splitAt });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Ripple Join: close gaps and snap all scenes back-to-back
+app.post('/api/episodes/:id/ripple-join', (req, res) => {
+  try {
+    const ep = loadEpisodeOrRespond(req.params.id, res);
+    if (!ep) return;
+    const scenes = ep.scenes || [];
+    let cursor = 0;
+    for (const sc of scenes) {
+      const dur = Math.max(0.8, Number(sc.end || 0) - Number(sc.start || 0));
+      sc.start = +cursor.toFixed(2);
+      cursor += dur;
+      sc.end = +cursor.toFixed(2);
+    }
+    if (cursor > 0) ep.duration = +cursor.toFixed(2);
+    ep.scenes = scenes;
+    const saved = saveEpisode(ep);
+    res.json({ ok: true, episode: saved });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Inline scene text edit & custom text transform persistence
+app.patch('/api/episodes/:id/scenes/:sceneId/inline-edit', (req, res) => {
+  try {
+    const ep = loadEpisodeOrRespond(req.params.id, res);
+    if (!ep) return;
+    const sc = (ep.scenes || []).find(s => s.id === req.params.sceneId);
+    if (!sc) return res.status(404).json({ error: 'ไม่พบซีนนี้' });
+    const { customTransforms, textPatch } = req.body || {};
+    if (customTransforms && typeof customTransforms === 'object') {
+      sc.customTransforms = { ...(sc.customTransforms || {}), ...customTransforms };
+    }
+    if (textPatch && typeof textPatch === 'object') {
+      if (!sc.data) sc.data = {};
+      if (typeof textPatch.sectionTag === 'string') sc.sectionTag = textPatch.sectionTag;
+      if (typeof textPatch.title === 'string') sc.data.title = textPatch.title;
+      if (typeof textPatch.headline === 'string') sc.data.headline = textPatch.headline;
+      if (typeof textPatch.subtitle === 'string') sc.data.subtitle = textPatch.subtitle;
+      if (typeof textPatch.sub === 'string') sc.data.sub = textPatch.sub;
+      if (typeof textPatch.text === 'string') sc.data.text = textPatch.text;
+    }
+    const saved = saveEpisode(ep);
+    res.json({ ok: true, episode: saved, scene: sc });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
