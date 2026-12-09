@@ -625,6 +625,7 @@ async function attachClipAndJumpToEditor(clipId) {
         clipId,
         episodeId: msState.selectedAttachEp,
         sceneId: targetSceneId || undefined,
+        mode: 'overlay',
       }),
     });
     const finalSceneId = res.sceneId || targetSceneId;
@@ -845,7 +846,7 @@ function renderModal() {
       <section class="ms-main">
         <div class="ms-stage-wrap">
           <div class="ms-stage-hint">
-            <span>🖱 <strong>คลิกลาก</strong> ฟอนต์หรือโมชั่นบนจอเพื่อย้ายตำแหน่งได้ทันที · กด <strong>Delete</strong> หรือปุ่ม <strong>🗑 ลบ</strong> เพื่อเอาชิ้นที่ไม่ต้องการออก</span>
+            <span>🖱 <strong>คลิกลาก</strong> เพื่อย้ายตำแหน่ง · <strong>ดับเบิ้ลคลิก</strong> บนตัวอักษรเพื่อพิมพ์แก้ข้อความทันที · กด <strong>Delete</strong> เพื่อลบเลเยอร์</span>
           </div>
           <div id="msStageBox" class="ms-stage-box ${msState.aspectRatio === '9:16' ? 'is-vert' : ''}">
             <iframe id="msPreviewIframe" class="ms-iframe" sandbox="allow-scripts"></iframe>
@@ -1222,6 +1223,41 @@ window.addEventListener('message', (e) => {
     }
   } else if (msg.type === 'ms:layer-delete' && msg.id) {
     deleteLayerById(msg.id);
+  } else if (msg.type === 'ms:layer-edit-text' && msg.id && typeof msg.text === 'string') {
+    const id = msg.id;
+    const text = msg.text.trim();
+    if (!text) return;
+    if (id === 'badge') {
+      msState.badge = text;
+      const inp = document.getElementById('msBadgeInput');
+      if (inp) inp.value = text;
+    } else if (id === 'title') {
+      msState.title = text;
+      const inp = document.getElementById('msTitleInput');
+      if (inp) inp.value = text;
+    } else if (id === 'highlight') {
+      msState.highlight = text;
+      const inp = document.getElementById('msHighlightInput');
+      if (inp) inp.value = text;
+    } else if (id === 'subtitle') {
+      msState.subtitle = text;
+      const inp = document.getElementById('msSubtitleInput');
+      if (inp) inp.value = text;
+    } else if (id.startsWith('item_')) {
+      const idx = parseInt(id.slice(5), 10);
+      const lines = msState.itemsText.split(/\r?\n/);
+      if (Number.isFinite(idx) && idx >= 0) {
+        lines[idx] = text;
+        msState.itemsText = lines.join('\n');
+        const ta = document.getElementById('msItemsInput');
+        if (ta) ta.value = msState.itemsText;
+      }
+    } else {
+      const ex = msState.extraLayers.find(x => x.id === id);
+      if (ex) ex.text = text;
+    }
+    updatePreviewFrame();
+    showMsToast('บันทึกข้อความที่แก้บนจอเรียบร้อย');
   }
 });
 
