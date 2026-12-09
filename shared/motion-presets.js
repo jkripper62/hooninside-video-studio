@@ -965,8 +965,61 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
       if (notify) post({ type: 'ms:layer-select', id: selectedId });
     }
 
+    let editingEl = null;
+    function finishInlineEdit(commit) {
+      if (!editingEl) return;
+      const el = editingEl;
+      editingEl = null;
+      const id = el.dataset.layerId;
+      el.contentEditable = 'false';
+      el.style.outline = '';
+      el.style.background = el.dataset.origBg || '';
+      el.style.cursor = 'grab';
+      const newText = (el.innerText || '').trim();
+      if (commit && newText) {
+        post({ type: 'ms:layer-edit-text', id, text: newText });
+      }
+    }
+
+    document.addEventListener('dblclick', (e) => {
+      if (e.target.closest('#msCanvasHud')) return;
+      const target = e.target.closest('[data-layer-id]');
+      if (!target || target.id === 'bgGrid' || target.id === 'bgOrb') return;
+      const id = target.dataset.layerId;
+      if (id === 'chart' || id === 'decor' || id === 'box' || id === 'ticker') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (editingEl && editingEl !== target) finishInlineEdit(true);
+      window.__pauseMotion && window.__pauseMotion();
+      selectLayer(id, true);
+      // For item cards with nested text element, edit the text node inside
+      const editableTarget = target.querySelector('.pop-txt, .check-txt, .vs-val, .extra-inner') || target;
+      editableTarget.dataset.layerId = id;
+      editableTarget.dataset.origBg = editableTarget.style.background || '';
+      editingEl = editableTarget;
+      editableTarget.contentEditable = 'true';
+      editableTarget.style.cursor = 'text';
+      editableTarget.style.outline = '4px solid #38bdf8';
+      editableTarget.focus();
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(editableTarget);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } catch {}
+    });
+
+    document.addEventListener('focusout', (e) => {
+      if (editingEl && (e.target === editingEl || editingEl.contains(e.target))) {
+        finishInlineEdit(true);
+      }
+    });
+
     let drag = null;
     document.addEventListener('pointerdown', (e) => {
+      if (editingEl && (e.target === editingEl || editingEl.contains(e.target))) return;
+      if (editingEl) finishInlineEdit(true);
       if (e.target.closest('#msCanvasHud')) return;
       const target = e.target.closest('[data-layer-id]');
       if (!target || target.id === 'bgGrid' || target.id === 'bgOrb') {
@@ -1026,6 +1079,16 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
     });
 
     document.addEventListener('keydown', (e) => {
+      if (editingEl) {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          finishInlineEdit(true);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          finishInlineEdit(false);
+        }
+        return;
+      }
       if (!selectedId) return;
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
