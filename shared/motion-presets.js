@@ -316,14 +316,19 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
     subtitle = '',
     items = [],
     customHtml = '',
+    layerState = {},
+    extraLayers = [],
   } = config;
 
   const autoPlay = opts.autoPlay !== false;
+  const interactive = Boolean(opts.interactive);
+  const selectedLayerId = String(opts.selectedLayerId || '');
   const isVertical = aspectRatio === '9:16';
   const W = isVertical ? 1080 : 1920;
   const H = isVertical ? 1920 : 1080;
   const dur = Math.max(2, Math.min(20, Number(duration) || 6));
 
+  // If custom_prompt_motion with AI-generated self-contained HTML
   if (templateId === 'custom_prompt_motion' && String(customHtml || '').trim().length > 40) {
     const raw = String(customHtml).trim();
     const isFullDoc = /<!doctype html|<html/i.test(raw);
@@ -340,6 +345,7 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
   const effHighlight = highlight || tpl.defaults.highlight;
   const effSubtitle = subtitle || tpl.defaults.subtitle;
   const effItems = (Array.isArray(items) && items.length > 0 ? items : tpl.defaults.items || []).filter(Boolean);
+  const safeExtraLayers = Array.isArray(extraLayers) ? extraLayers : [];
 
   const isOverlay = transparent || templateId === 'callout_lower_third';
   const bgCss = isOverlay
@@ -351,17 +357,19 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
     `<span class="kw-wrap"><span class="kw" data-kw="${idx}">${esc(w)}</span></span>`
   ).join(' ');
 
+  const la = (id, name) => `data-layer-id="${esc(id)}" data-layer-name="${esc(name)}"`;
+
   let bodyStage = '';
   if (templateId === 'callout_lower_third') {
     bodyStage = `
-      <div class="lt-shell" data-m="slide-left" data-d="0.08">
-        <div class="lt-bar" data-m="scale-y" data-d="0.0"></div>
+      <div class="lt-shell" ${la('box', '📦 กรอบแถบ Lower-Third')} data-m="slide-left" data-d="0.08">
+        <div class="lt-bar" ${la('decor', '📏 แถบเส้นสีด้านซ้าย')} data-m="scale-y" data-d="0.0"></div>
         <div class="lt-content">
-          <div class="pill-badge" data-m="pop" data-d="0.18"><span class="pulse-dot"></span>${esc(effBadge)}</div>
-          <div class="lt-title">${kineticTitleHtml}</div>
+          <div class="pill-badge" ${la('badge', '🏷 ป้ายหัวข้อ (Badge)')} data-m="pop" data-d="0.18"><span class="pulse-dot"></span>${esc(effBadge)}</div>
+          <div class="lt-title" ${la('title', '🔤 พาดหัวหลัก (Title)')}>${kineticTitleHtml}</div>
           <div class="lt-sub-row">
-            <span class="lt-hl" data-m="highlight" data-d="0.55">${esc(effHighlight)}</span>
-            <span class="lt-sub" data-m="fade-up" data-d="0.65">${esc(effSubtitle)}</span>
+            <span class="lt-hl" ${la('highlight', '✨ ข้อความไฮไลท์')} data-m="highlight" data-d="0.55">${esc(effHighlight)}</span>
+            <span class="lt-sub" ${la('subtitle', '📝 คำอธิบายรอง')} data-m="fade-up" data-d="0.65">${esc(effSubtitle)}</span>
           </div>
         </div>
       </div>
@@ -370,14 +378,14 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
     bodyStage = `
       <div class="stage-grid ${isVertical ? 'is-vert' : ''}">
         <div class="rank-hero">
-          <div class="rank-num-card" data-m="slam" data-d="0.08">${esc(effBadge)}</div>
-          <div class="hero-title">${kineticTitleHtml}</div>
-          <div class="hl-pill" data-m="highlight" data-d="0.52">${esc(effHighlight)}</div>
-          <div class="hero-sub" data-m="fade-up" data-d="0.65">${esc(effSubtitle)}</div>
+          <div class="rank-num-card" ${la('badge', '🏆 ป้ายอันดับ (Badge)')} data-m="slam" data-d="0.08">${esc(effBadge)}</div>
+          <div class="hero-title" ${la('title', '🔤 พาดหัวหลัก (Title)')}>${kineticTitleHtml}</div>
+          <div class="hl-pill" ${la('highlight', '✨ ข้อความไฮไลท์')} data-m="highlight" data-d="0.52">${esc(effHighlight)}</div>
+          <div class="hero-sub" ${la('subtitle', '📝 คำอธิบายรอง')} data-m="fade-up" data-d="0.65">${esc(effSubtitle)}</div>
         </div>
         <div class="stack-cards">
           ${effItems.map((it, idx) => `
-            <div class="pop-card" data-m="card-pop" data-d="${(0.85 + idx * 0.24).toFixed(2)}">
+            <div class="pop-card" ${la(`item_${idx}`, `📋 การ์ดจุดเด่น #${idx + 1}`)} data-m="card-pop" data-d="${(0.85 + idx * 0.24).toFixed(2)}">
               <div class="pop-idx">0${idx + 1}</div>
               <div class="pop-txt">${esc(it)}</div>
             </div>
@@ -389,13 +397,13 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
     bodyStage = `
       <div class="stage-grid ${isVertical ? 'is-vert' : ''}">
         <div class="kpi-left">
-          <div class="pill-badge" data-m="pop" data-d="0.08">${esc(effBadge)}</div>
-          <div class="hero-title sm">${kineticTitleHtml}</div>
-          <div class="kpi-big" data-m="count-up" data-d="0.24" data-final="${esc(effHighlight)}">${esc(effHighlight)}</div>
-          <div class="hero-sub" data-m="fade-up" data-d="0.58">${esc(effSubtitle)}</div>
+          <div class="pill-badge" ${la('badge', '🏷 ป้ายหัวข้อ (Badge)')} data-m="pop" data-d="0.08">${esc(effBadge)}</div>
+          <div class="hero-title sm" ${la('title', '🔤 พาดหัวหลัก (Title)')}>${kineticTitleHtml}</div>
+          <div class="kpi-big" ${la('highlight', '🔢 ตัวเลข KPI หลัก')} data-m="count-up" data-d="0.24" data-final="${esc(effHighlight)}">${esc(effHighlight)}</div>
+          <div class="hero-sub" ${la('subtitle', '📝 คำอธิบายรอง')} data-m="fade-up" data-d="0.58">${esc(effSubtitle)}</div>
         </div>
         <div class="kpi-right">
-          <div class="chart-card" data-m="card-pop" data-d="0.32">
+          <div class="chart-card" ${la('chart', '📈 การ์ดกราฟเส้น (Chart)')} data-m="card-pop" data-d="0.32">
             <svg viewBox="0 0 640 280" class="spark-svg">
               <defs>
                 <linearGradient id="sg" x1="0" y1="0" x2="0" y2="1">
@@ -409,7 +417,7 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
             </svg>
           </div>
           <div class="mini-pills">
-            ${effItems.map((it, idx) => `<div class="mini-pill" data-m="card-pop" data-d="${(0.9 + idx * 0.2).toFixed(2)}">${esc(it)}</div>`).join('')}
+            ${effItems.map((it, idx) => `<div class="mini-pill" ${la(`item_${idx}`, `🏷 ป้ายย่อย #${idx + 1}`)} data-m="card-pop" data-d="${(0.9 + idx * 0.2).toFixed(2)}">${esc(it)}</div>`).join('')}
           </div>
         </div>
       </div>
@@ -419,88 +427,100 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
     const rightTxt = effItems[1] || 'ฝั่ง B';
     bodyStage = `
       <div class="center-col">
-        <div class="pill-badge" data-m="pop" data-d="0.06">${esc(effBadge)}</div>
-        <div class="hero-title sm center">${kineticTitleHtml}</div>
+        <div class="pill-badge" ${la('badge', '🏷 ป้ายหัวข้อ (Badge)')} data-m="pop" data-d="0.06">${esc(effBadge)}</div>
+        <div class="hero-title sm center" ${la('title', '🔤 พาดหัวหลัก (Title)')}>${kineticTitleHtml}</div>
         <div class="vs-row">
-          <div class="vs-box" data-m="slide-left" data-d="0.35">
+          <div class="vs-box" ${la('item_0', '⬅ การ์ดฝั่ง A')} data-m="slide-left" data-d="0.35">
             <div class="vs-tag">OPTION A</div>
             <div class="vs-val">${esc(leftTxt)}</div>
           </div>
-          <div class="vs-orb" data-m="slam" data-d="0.55">${esc(effHighlight || 'VS')}</div>
-          <div class="vs-box alt" data-m="slide-right" data-d="0.45">
+          <div class="vs-orb" ${la('highlight', '⚡ ป้ายวงกลม VS')} data-m="slam" data-d="0.55">${esc(effHighlight || 'VS')}</div>
+          <div class="vs-box alt" ${la('item_1', '➡ การ์ดฝั่ง B')} data-m="slide-right" data-d="0.45">
             <div class="vs-tag">OPTION B</div>
             <div class="vs-val">${esc(rightTxt)}</div>
           </div>
         </div>
-        <div class="hero-sub center" data-m="fade-up" data-d="0.82">${esc(effSubtitle)}</div>
+        <div class="hero-sub center" ${la('subtitle', '📝 คำอธิบายรอง')} data-m="fade-up" data-d="0.82">${esc(effSubtitle)}</div>
       </div>
     `;
   } else if (templateId === 'quote_highlighter') {
     bodyStage = `
       <div class="center-col quote-col">
-        <div class="pill-badge" data-m="pop" data-d="0.08">${esc(effBadge)}</div>
-        <div class="quote-mark" data-m="pop" data-d="0.16">“</div>
-        <div class="hero-title center">${kineticTitleHtml}</div>
-        <div class="marker-line" data-m="highlight" data-d="0.58">${esc(effHighlight)}</div>
-        <div class="hero-sub center" data-m="fade-up" data-d="0.88">${esc(effSubtitle)}</div>
+        <div class="pill-badge" ${la('badge', '🏷 ป้ายหัวข้อ (Badge)')} data-m="pop" data-d="0.08">${esc(effBadge)}</div>
+        <div class="quote-mark" ${la('decor', '❝ เครื่องหมายคำพูด')} data-m="pop" data-d="0.16">“</div>
+        <div class="hero-title center" ${la('title', '🔤 พาดหัวหลัก (Title)')}>${kineticTitleHtml}</div>
+        <div class="marker-line" ${la('highlight', '✨ แถบไฮไลท์')} data-m="highlight" data-d="0.58">${esc(effHighlight)}</div>
+        <div class="hero-sub center" ${la('subtitle', '📝 คำอธิบายรอง')} data-m="fade-up" data-d="0.88">${esc(effSubtitle)}</div>
       </div>
     `;
   } else if (templateId === 'chapter_bumper') {
     bodyStage = `
       <div class="center-col">
-        <div class="chapter-ghost" data-m="slam" data-d="0.05">${esc(effHighlight || '01')}</div>
-        <div class="pill-badge" data-m="pop" data-d="0.18">${esc(effBadge)}</div>
-        <div class="hero-title center">${kineticTitleHtml}</div>
-        <div class="sweep-rule" data-m="scale-x" data-d="0.42"></div>
-        <div class="hero-sub center" data-m="fade-up" data-d="0.55">${esc(effSubtitle)}</div>
+        <div class="chapter-ghost" ${la('highlight', '🔢 เลขตอนขนาดใหญ่')} data-m="slam" data-d="0.05">${esc(effHighlight || '01')}</div>
+        <div class="pill-badge" ${la('badge', '🏷 ป้ายหัวข้อ (Badge)')} data-m="pop" data-d="0.18">${esc(effBadge)}</div>
+        <div class="hero-title center" ${la('title', '🔤 พาดหัวหลัก (Title)')}>${kineticTitleHtml}</div>
+        <div class="sweep-rule" ${la('decor', '📏 เส้นแบ่งกราฟิก')} data-m="scale-x" data-d="0.42"></div>
+        <div class="hero-sub center" ${la('subtitle', '📝 คำอธิบายรอง')} data-m="fade-up" data-d="0.55">${esc(effSubtitle)}</div>
       </div>
     `;
   } else if (templateId === 'spec_checklist_pop') {
     bodyStage = `
       <div class="center-col">
-        <div class="pill-badge" data-m="pop" data-d="0.06">${esc(effBadge)}</div>
-        <div class="hero-title sm center">${kineticTitleHtml}</div>
+        <div class="pill-badge" ${la('badge', '🏷 ป้ายหัวข้อ (Badge)')} data-m="pop" data-d="0.06">${esc(effBadge)}</div>
+        <div class="hero-title sm center" ${la('title', '🔤 พาดหัวหลัก (Title)')}>${kineticTitleHtml}</div>
         <div class="check-grid">
           ${effItems.map((it, idx) => `
-            <div class="check-card" data-m="card-pop" data-d="${(0.45 + idx * 0.22).toFixed(2)}">
+            <div class="check-card" ${la(`item_${idx}`, `✅ การ์ดเช็กลิสต์ #${idx + 1}`)} data-m="card-pop" data-d="${(0.45 + idx * 0.22).toFixed(2)}">
               <div class="check-icon">✓</div>
               <div class="check-txt">${esc(it)}</div>
             </div>
           `).join('')}
         </div>
-        <div class="hero-sub center" data-m="fade-up" data-d="1.15">${esc(effSubtitle)}</div>
+        <div class="hero-sub center" ${la('subtitle', '📝 คำอธิบายรอง')} data-m="fade-up" data-d="1.15">${esc(effSubtitle)}</div>
       </div>
     `;
   } else if (templateId === 'breaking_news_ticker') {
     bodyStage = `
       <div class="center-col">
-        <div class="alert-ring" data-m="pulse"></div>
-        <div class="pill-badge urgent" data-m="slam" data-d="0.05"><span class="pulse-dot"></span>${esc(effBadge)}</div>
-        <div class="hero-title center">${kineticTitleHtml}</div>
-        <div class="hl-pill big" data-m="highlight" data-d="0.46">${esc(effHighlight)}</div>
-        <div class="hero-sub center" data-m="fade-up" data-d="0.65">${esc(effSubtitle)}</div>
+        <div class="alert-ring" ${la('decor', '📡 วงคลื่นเรดาร์')} data-m="pulse"></div>
+        <div class="pill-badge urgent" ${la('badge', '🚨 ป้ายข่าวด่วน')} data-m="slam" data-d="0.05"><span class="pulse-dot"></span>${esc(effBadge)}</div>
+        <div class="hero-title center" ${la('title', '🔤 พาดหัวหลัก (Title)')}>${kineticTitleHtml}</div>
+        <div class="hl-pill big" ${la('highlight', '✨ ข้อความไฮไลท์')} data-m="highlight" data-d="0.46">${esc(effHighlight)}</div>
+        <div class="hero-sub center" ${la('subtitle', '📝 คำอธิบายรอง')} data-m="fade-up" data-d="0.65">${esc(effSubtitle)}</div>
       </div>
-      <div class="ticker-strip">
+      <div class="ticker-strip" ${la('ticker', '📰 แถบข่าววิ่งด้านล่าง')}>
         <div class="ticker-track" data-m="ticker">
           ${[...effItems, ...effItems, ...effItems].map(it => `<span class="ticker-item">● ${esc(it)}</span>`).join('')}
         </div>
       </div>
     `;
   } else {
+    // Default: kinetic_title_slam
     bodyStage = `
       <div class="center-col">
-        <div class="pill-badge" data-m="pop" data-d="0.06">${esc(effBadge)}</div>
-        <div class="hero-title center">${kineticTitleHtml}</div>
-        <div class="marker-line" data-m="highlight" data-d="0.48">${esc(effHighlight)}</div>
-        <div class="hero-sub center" data-m="fade-up" data-d="0.68">${esc(effSubtitle)}</div>
+        <div class="pill-badge" ${la('badge', '🏷 ป้ายหัวข้อ (Badge)')} data-m="pop" data-d="0.06">${esc(effBadge)}</div>
+        <div class="hero-title center" ${la('title', '🔤 พาดหัวหลัก (Title)')}>${kineticTitleHtml}</div>
+        <div class="marker-line" ${la('highlight', '✨ แถบไฮไลท์')} data-m="highlight" data-d="0.48">${esc(effHighlight)}</div>
+        <div class="hero-sub center" ${la('subtitle', '📝 คำอธิบายรอง')} data-m="fade-up" data-d="0.68">${esc(effSubtitle)}</div>
         ${effItems.length ? `
           <div class="mini-pills center">
-            ${effItems.map((it, idx) => `<div class="mini-pill" data-m="card-pop" data-d="${(0.9 + idx * 0.18).toFixed(2)}">${esc(it)}</div>`).join('')}
+            ${effItems.map((it, idx) => `<div class="mini-pill" ${la(`item_${idx}`, `🏷 ป้ายย่อย #${idx + 1}`)} data-m="card-pop" data-d="${(0.9 + idx * 0.18).toFixed(2)}">${esc(it)}</div>`).join('')}
           </div>
         ` : ''}
       </div>
     `;
   }
+
+  const extraLayersHtml = safeExtraLayers.map((ex, idx) => {
+    const id = ex.id || `extra_${idx}`;
+    const styleKind = ex.style || 'pill';
+    const label = ex.name || `➕ ข้อความเสริม: ${String(ex.text || '').slice(0, 22)}`;
+    return `
+      <div class="extra-layer" ${la(id, label)} data-extra="1">
+        <div class="extra-inner extra-${esc(styleKind)}" data-m="pop" data-d="${(0.25 + idx * 0.15).toFixed(2)}">${esc(ex.text || 'ข้อความใหม่')}</div>
+      </div>
+    `;
+  }).join('');
 
   return `<!DOCTYPE html>
 <html lang="th">
@@ -517,6 +537,7 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
     color: ${th.text};
     ${bgCss}
     position: relative;
+    user-select: none;
   }
   .bg-grid {
     position: absolute; inset: -60px;
@@ -640,22 +661,104 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
     position: absolute; width: 640px; height: 640px; border-radius: 50%;
     border: 4px solid ${th.accent}; opacity: 0.18; pointer-events: none;
   }
+  .extra-layer {
+    position: absolute; left: 50%; top: 18%; z-index: 20;
+    transform: translate(-50%, -50%);
+  }
+  .extra-inner {
+    font-weight: 800; white-space: nowrap;
+  }
+  .extra-pill {
+    padding: 16px 34px; border-radius: 999px; font-size: 36px;
+    background: linear-gradient(135deg, ${th.accent}, ${th.accent2}); color: #09090B;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.42);
+  }
+  .extra-title {
+    font-size: 64px; color: ${th.text};
+    text-shadow: 0 8px 28px rgba(0,0,0,0.65);
+  }
+  .extra-glass {
+    padding: 18px 34px; border-radius: 20px; font-size: 34px;
+    background: ${th.card}; border: 2px solid ${th.accent}; color: ${th.text};
+    backdrop-filter: blur(12px);
+  }
+  [data-layer-id] {
+    transform-origin: center center;
+  }
+  ${interactive ? `
+    [data-layer-id]:not(#bgGrid):not(#bgOrb) {
+      cursor: grab;
+      pointer-events: auto !important;
+      transition: outline-color 0.12s;
+    }
+    [data-layer-id]:not(#bgGrid):not(#bgOrb):hover {
+      outline: 3px dashed rgba(56, 189, 248, 0.85);
+      outline-offset: 8px;
+    }
+    [data-layer-id].ms-selected {
+      outline: 4px solid #f97316 !important;
+      outline-offset: 10px;
+      cursor: grabbing;
+    }
+    #msCanvasHud {
+      position: fixed; z-index: 9999; display: none; align-items: center; gap: 14px;
+      padding: 10px 18px; border-radius: 14px;
+      background: rgba(15, 23, 42, 0.94); color: #f8fafc;
+      border: 2px solid #f97316; box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+      font-family: 'IBM Plex Sans Thai', sans-serif; font-size: 22px; font-weight: 700;
+      pointer-events: auto;
+    }
+    #msCanvasHud button {
+      border: none; border-radius: 10px; padding: 6px 16px; cursor: pointer;
+      font-size: 20px; font-weight: 700; font-family: inherit;
+    }
+    #msHudReset { background: #334155; color: #f8fafc; }
+    #msHudDel { background: #ef4444; color: #fff; }
+  ` : ''}
 </style>
 </head>
 <body>
-  <div class="bg-grid" id="bgGrid"></div>
-  <div class="bg-orb" id="bgOrb"></div>
-  <div class="world" id="world">${bodyStage}</div>
+  <div class="bg-grid" id="bgGrid" ${la('bg_grid', '🕸 พื้นหลังตาราง (Grid)')}></div>
+  <div class="bg-orb" id="bgOrb" ${la('bg_orb', '🌈 แสงฟุ้งพื้นหลัง (Glow)')}></div>
+  <div class="world" id="world">${bodyStage}${extraLayersHtml}</div>
+  ${interactive ? `
+    <div id="msCanvasHud">
+      <span id="msHudName">เลเยอร์</span>
+      <button id="msHudReset" type="button">↺ รีเซ็ต</button>
+      <button id="msHudDel" type="button">🗑 ลบ</button>
+    </div>
+  ` : ''}
 <script>
 (function() {
   const DUR = ${dur};
   const SPEED = ${Number(speed || 1.0)};
   const TYPO = ${JSON.stringify(typoStyle)};
+  const INTERACTIVE = ${interactive ? 'true' : 'false'};
+  const LAYER_STATE = ${JSON.stringify(layerState || {})};
 
   const clamp01 = (v) => Math.max(0, Math.min(1, v));
   const easeOutExpo = (x) => { const t = clamp01(x); return t === 1 ? 1 : 1 - Math.pow(2, -10 * t); };
   const easeOutBack = (x) => { const t = clamp01(x); const c1 = 1.70158; const c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
   const easeOutCubic = (x) => 1 - Math.pow(1 - clamp01(x), 3);
+
+  function applyLayerTransform(el, st) {
+    if (!el) return;
+    const x = Number(st?.x || 0);
+    const y = Number(st?.y || 0);
+    const sc = Number(st?.scale || 1);
+    const hidden = Boolean(st?.hidden);
+    el.style.translate = x + 'px ' + y + 'px';
+    el.style.scale = String(sc);
+    el.style.display = hidden ? 'none' : '';
+  }
+
+  function applyAllLayers() {
+    document.querySelectorAll('[data-layer-id]').forEach((el) => {
+      const id = el.dataset.layerId;
+      if (LAYER_STATE[id]) applyLayerTransform(el, LAYER_STATE[id]);
+    });
+  }
+  applyAllLayers();
 
   const svgPaths = Array.from(document.querySelectorAll('[data-m="svg-draw"]'));
   svgPaths.forEach(p => {
@@ -682,6 +785,7 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
     const t = tRaw * SPEED;
     const exitP = tRaw > (DUR - 0.42) ? easeOutCubic((tRaw - (DUR - 0.42)) / 0.42) : 0;
 
+    // Continuous subtle camera drift across entire duration
     const world = document.getElementById('world');
     if (world) {
       const driftScale = 1 + (tRaw / Math.max(1, DUR)) * 0.025 - exitP * 0.04;
@@ -693,6 +797,7 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
       bgGrid.style.transform = 'translate(' + (-tRaw * 12).toFixed(1) + 'px, ' + (-tRaw * 6).toFixed(1) + 'px)';
     }
 
+    // Kinetic typography per-word animation
     document.querySelectorAll('.kw').forEach((el) => {
       const idx = parseInt(el.dataset.kw || '0', 10);
       const d = 0.16 + idx * 0.09;
@@ -717,6 +822,7 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
         el.style.opacity = String(clamp01(p * 1.4));
         el.style.transform = 'translateY(' + ((1 - p) * 28).toFixed(1) + 'px)';
       } else {
+        // mask_slide
         const p = easeOutExpo((t - d) / 0.48);
         el.style.opacity = String(clamp01(p * 1.5));
         el.style.transform = 'translateY(' + ((1 - p) * 105).toFixed(1) + '%)';
@@ -802,6 +908,166 @@ export function renderMotionGraphicHtml(config = {}, opts = {}) {
     window.__playMotion(0);
   } else {
     window.__setMotionTime(0);
+  }
+
+  if (INTERACTIVE) {
+    let selectedId = ${JSON.stringify(selectedLayerId)};
+    const hud = document.getElementById('msCanvasHud');
+    const hudName = document.getElementById('msHudName');
+
+    function post(msg) {
+      try { window.parent.postMessage(msg, '*'); } catch {}
+    }
+
+    function discoverLayers() {
+      const list = [];
+      document.querySelectorAll('[data-layer-id]').forEach((el) => {
+        const id = el.dataset.layerId;
+        const st = LAYER_STATE[id] || { x: 0, y: 0, scale: 1, hidden: false };
+        list.push({
+          id,
+          name: el.dataset.layerName || id,
+          isExtra: el.dataset.extra === '1',
+          x: Number(st.x || 0),
+          y: Number(st.y || 0),
+          scale: Number(st.scale || 1),
+          hidden: Boolean(st.hidden),
+        });
+      });
+      post({ type: 'ms:layers-discovered', layers: list });
+    }
+
+    function updateHud(el) {
+      if (!hud) return;
+      if (!el || el.style.display === 'none') {
+        hud.style.display = 'none';
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      hudName.textContent = el.dataset.layerName || el.dataset.layerId;
+      hud.style.display = 'flex';
+      const topPos = Math.max(16, rect.top - 66);
+      const leftPos = Math.max(16, Math.min(${W} - 440, rect.left));
+      hud.style.top = topPos + 'px';
+      hud.style.left = leftPos + 'px';
+    }
+
+    function selectLayer(id, notify = true) {
+      selectedId = id || '';
+      document.querySelectorAll('[data-layer-id].ms-selected').forEach(n => n.classList.remove('ms-selected'));
+      const el = selectedId ? document.querySelector('[data-layer-id="' + CSS.escape(selectedId) + '"]') : null;
+      if (el) {
+        el.classList.add('ms-selected');
+        updateHud(el);
+      } else if (hud) {
+        hud.style.display = 'none';
+      }
+      if (notify) post({ type: 'ms:layer-select', id: selectedId });
+    }
+
+    let drag = null;
+    document.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('#msCanvasHud')) return;
+      const target = e.target.closest('[data-layer-id]');
+      if (!target || target.id === 'bgGrid' || target.id === 'bgOrb') {
+        selectLayer('', true);
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const id = target.dataset.layerId;
+      selectLayer(id, true);
+      const st = LAYER_STATE[id] || { x: 0, y: 0, scale: 1, hidden: false };
+      LAYER_STATE[id] = { x: Number(st.x || 0), y: Number(st.y || 0), scale: Number(st.scale || 1), hidden: Boolean(st.hidden) };
+      drag = {
+        id,
+        el: target,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origX: LAYER_STATE[id].x,
+        origY: LAYER_STATE[id].y,
+      };
+      try { target.setPointerCapture(e.pointerId); } catch {}
+    });
+
+    document.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dx = Math.round(e.clientX - drag.startClientX);
+      const dy = Math.round(e.clientY - drag.startClientY);
+      const st = LAYER_STATE[drag.id];
+      st.x = drag.origX + dx;
+      st.y = drag.origY + dy;
+      applyLayerTransform(drag.el, st);
+      updateHud(drag.el);
+      post({ type: 'ms:layer-move', id: drag.id, x: st.x, y: st.y, scale: st.scale });
+    });
+
+    document.addEventListener('pointerup', () => { drag = null; });
+    document.addEventListener('pointercancel', () => { drag = null; });
+
+    document.getElementById('msHudDel')?.addEventListener('click', () => {
+      if (!selectedId) return;
+      const id = selectedId;
+      LAYER_STATE[id] = { ...(LAYER_STATE[id] || { x: 0, y: 0, scale: 1 }), hidden: true };
+      const el = document.querySelector('[data-layer-id="' + CSS.escape(id) + '"]');
+      applyLayerTransform(el, LAYER_STATE[id]);
+      selectLayer('', true);
+      post({ type: 'ms:layer-delete', id });
+    });
+
+    document.getElementById('msHudReset')?.addEventListener('click', () => {
+      if (!selectedId) return;
+      const id = selectedId;
+      LAYER_STATE[id] = { x: 0, y: 0, scale: 1, hidden: false };
+      const el = document.querySelector('[data-layer-id="' + CSS.escape(id) + '"]');
+      applyLayerTransform(el, LAYER_STATE[id]);
+      updateHud(el);
+      post({ type: 'ms:layer-move', id, x: 0, y: 0, scale: 1 });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (!selectedId) return;
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        document.getElementById('msHudDel')?.click();
+        return;
+      }
+      const step = e.shiftKey ? 40 : 10;
+      const st = LAYER_STATE[selectedId] || { x: 0, y: 0, scale: 1, hidden: false };
+      let moved = false;
+      if (e.key === 'ArrowLeft') { st.x -= step; moved = true; }
+      else if (e.key === 'ArrowRight') { st.x += step; moved = true; }
+      else if (e.key === 'ArrowUp') { st.y -= step; moved = true; }
+      else if (e.key === 'ArrowDown') { st.y += step; moved = true; }
+      if (moved) {
+        e.preventDefault();
+        LAYER_STATE[selectedId] = st;
+        const el = document.querySelector('[data-layer-id="' + CSS.escape(selectedId) + '"]');
+        applyLayerTransform(el, st);
+        updateHud(el);
+        post({ type: 'ms:layer-move', id: selectedId, x: st.x, y: st.y, scale: st.scale });
+      }
+    });
+
+    window.addEventListener('message', (e) => {
+      const msg = e.data || {};
+      if (msg.type === 'ms:apply-layer' && msg.id) {
+        LAYER_STATE[msg.id] = {
+          x: Number(msg.x ?? LAYER_STATE[msg.id]?.x ?? 0),
+          y: Number(msg.y ?? LAYER_STATE[msg.id]?.y ?? 0),
+          scale: Number(msg.scale ?? LAYER_STATE[msg.id]?.scale ?? 1),
+          hidden: Boolean(msg.hidden ?? LAYER_STATE[msg.id]?.hidden ?? false),
+        };
+        const el = document.querySelector('[data-layer-id="' + CSS.escape(msg.id) + '"]');
+        applyLayerTransform(el, LAYER_STATE[msg.id]);
+        if (selectedId === msg.id) updateHud(el);
+      } else if (msg.type === 'ms:select-layer') {
+        selectLayer(msg.id || '', false);
+      }
+    });
+
+    discoverLayers();
+    if (selectedId) selectLayer(selectedId, false);
   }
 })();
 </script>
