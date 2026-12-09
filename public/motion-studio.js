@@ -34,10 +34,17 @@ const msState = {
   attachingClipId: '',
   clips: [],
   episodes: [],
-  episodeScenes: [], // scenes of selectedAttachEp
+  episodeScenes: [],
   loadingScenes: false,
   selectedAttachEp: '',
   selectedAttachScene: '',
+  // Interactive Layer Editor state
+  layerState: {}, // { [layerId]: { x, y, scale, hidden } }
+  extraLayers: [], // [{ id, text, style }]
+  discoveredLayers: [],
+  selectedLayerId: '',
+  newLayerText: '',
+  newLayerStyle: 'pill',
 };
 
 let modalRoot = null;
@@ -99,6 +106,11 @@ function getSelectedSceneMeta() {
   return { idx: -1, sc: null, shortLabel: 'ซีนที่เลือก', fullLabel: 'ยังไม่มีซีน' };
 }
 
+function postToPreview(msg) {
+  const iframe = document.getElementById('msPreviewIframe');
+  try { iframe?.contentWindow?.postMessage(msg, '*'); } catch {}
+}
+
 function injectStyles() {
   if (document.getElementById('motionStudioStyles')) return;
   const style = document.createElement('style');
@@ -123,7 +135,7 @@ function injectStyles() {
     }
     .ms-overlay.hidden { display: none; }
     .ms-topbar {
-      height: 56px; padding: 0 20px; background: #0f172a;
+      height: 54px; padding: 0 18px; background: #0f172a;
       border-bottom: 1px solid rgba(148,163,184,0.18);
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
       flex-shrink: 0;
@@ -134,84 +146,88 @@ function injectStyles() {
       background: rgba(249,115,22,0.18); color: #fb923c; border: 1px solid rgba(249,115,22,0.4);
     }
     .ms-target-bar {
-      padding: 10px 20px; background: linear-gradient(90deg, rgba(249,115,22,0.14), rgba(99,102,241,0.12));
+      padding: 9px 18px; background: linear-gradient(90deg, rgba(249,115,22,0.14), rgba(99,102,241,0.12));
       border-bottom: 1px solid rgba(249,115,22,0.32);
       display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
       flex-shrink: 0;
     }
-    .ms-target-group {
-      display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px;
-    }
-    .ms-target-label {
-      font-weight: 700; color: #fdba74; white-space: nowrap;
-    }
+    .ms-target-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+    .ms-target-label { font-weight: 700; color: #fdba74; white-space: nowrap; }
     .ms-target-select {
       background: #0f172a; color: #f8fafc; border: 1px solid rgba(251,146,60,0.45);
-      border-radius: 8px; padding: 6px 10px; font-size: 13px; font-family: inherit;
-      max-width: 280px;
+      border-radius: 8px; padding: 6px 10px; font-size: 13px; font-family: inherit; max-width: 260px;
     }
-    .ms-body { flex: 1; display: grid; grid-template-columns: 390px 1fr; min-height: 0; }
+    .ms-body { flex: 1; display: grid; grid-template-columns: 340px 1fr 290px; min-height: 0; }
     .ms-sidebar {
       background: #0f172a; border-right: 1px solid rgba(148,163,184,0.16);
-      overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px;
+      overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .ms-layers-rail {
+      background: #0f172a; border-left: 1px solid rgba(148,163,184,0.16);
+      overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px;
     }
     .ms-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #020617; padding: 4px; border-radius: 10px; }
     .ms-tab {
-      border: none; padding: 8px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px;
+      border: none; padding: 8px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 12.5px;
       background: transparent; color: #94a3b8;
     }
     .ms-tab.active { background: #f97316; color: #fff; }
     .ms-label { font-size: 12px; font-weight: 600; color: #cbd5e1; margin-bottom: 4px; display: block; }
     .ms-input, .ms-select, .ms-textarea {
       width: 100%; background: #1e293b; color: #f8fafc; border: 1px solid rgba(148,163,184,0.25);
-      border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit;
+      border-radius: 8px; padding: 7px 10px; font-size: 13px; font-family: inherit;
     }
-    .ms-tpl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-height: 215px; overflow-y: auto; padding-right: 2px; }
+    .ms-tpl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; max-height: 195px; overflow-y: auto; padding-right: 2px; }
     .ms-tpl-card {
-      text-align: left; padding: 8px 10px; border-radius: 9px; cursor: pointer;
+      text-align: left; padding: 7px 9px; border-radius: 9px; cursor: pointer;
       background: #1e293b; border: 1.5px solid rgba(148,163,184,0.18); color: #e2e8f0;
     }
     .ms-tpl-card.active { border-color: #f97316; background: rgba(249,115,22,0.14); }
-    .ms-tpl-cat { font-size: 10px; color: #fb923c; font-weight: 700; text-transform: uppercase; }
-    .ms-tpl-name { font-size: 12px; font-weight: 700; margin-top: 2px; line-height: 1.25; }
+    .ms-tpl-cat { font-size: 9.5px; color: #fb923c; font-weight: 700; text-transform: uppercase; }
+    .ms-tpl-name { font-size: 11.5px; font-weight: 700; margin-top: 2px; line-height: 1.25; }
     .ms-swatches { display: flex; gap: 8px; flex-wrap: wrap; }
     .ms-swatch {
-      width: 30px; height: 30px; border-radius: 8px; cursor: pointer;
+      width: 28px; height: 28px; border-radius: 8px; cursor: pointer;
       border: 2px solid transparent; transition: transform .15s;
     }
     .ms-swatch.active { border-color: #fff; transform: scale(1.1); }
     .ms-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .ms-check-row { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: #cbd5e1; }
+    .ms-check-row { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: #cbd5e1; }
     .ms-check-row label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
     .ms-main {
-      display: flex; flex-direction: column; padding: 18px 22px; gap: 14px; overflow-y: auto; min-height: 0;
+      display: flex; flex-direction: column; padding: 14px 18px; gap: 14px; overflow-y: auto; min-height: 0;
     }
     .ms-stage-wrap {
       background: #020617; border: 1px solid rgba(148,163,184,0.2); border-radius: 14px;
-      padding: 14px; display: flex; flex-direction: column; align-items: center; gap: 12px;
+      padding: 12px; display: flex; flex-direction: column; align-items: center; gap: 10px;
+    }
+    .ms-stage-hint {
+      width: 100%; max-width: 920px; display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; color: #94a3b8; gap: 8px; flex-wrap: wrap;
     }
     .ms-stage-box {
       position: relative; width: 100%; max-width: 920px; aspect-ratio: 16 / 9;
       background: repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 20px 20px;
       border-radius: 10px; overflow: hidden; border: 1px solid rgba(148,163,184,0.25);
     }
-    .ms-stage-box.is-vert { max-width: 340px; aspect-ratio: 9 / 16; }
+    .ms-stage-box.is-vert { max-width: 320px; aspect-ratio: 9 / 16; }
     .ms-iframe {
       position: absolute; top: 0; left: 0; border: 0; transform-origin: top left;
-      pointer-events: none;
+      pointer-events: auto;
     }
     .ms-controls {
-      width: 100%; max-width: 920px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      width: 100%; max-width: 920px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     }
     .ms-btn {
-      padding: 8px 14px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.25);
-      background: #1e293b; color: #f8fafc; font-size: 13px; font-weight: 600; cursor: pointer;
+      padding: 7px 12px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.25);
+      background: #1e293b; color: #f8fafc; font-size: 12.5px; font-weight: 600; cursor: pointer;
     }
     .ms-btn.primary { background: #f97316; border-color: #f97316; color: #fff; }
     .ms-btn.success { background: #10b981; border-color: #10b981; color: #022c22; font-weight: 700; }
     .ms-btn.accent { background: #6366f1; border-color: #6366f1; color: #fff; }
-    .ms-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .ms-scrub { flex: 1; min-width: 140px; accent-color: #f97316; }
+    .ms-btn.danger { background: rgba(239,68,68,0.18); border-color: rgba(239,68,68,0.5); color: #fca5a5; }
+    .ms-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .ms-scrub { flex: 1; min-width: 120px; accent-color: #f97316; }
     .ms-status-bar {
       width: 100%; max-width: 920px; padding: 10px 14px; border-radius: 10px;
       background: rgba(249,115,22,0.14); border: 1px solid rgba(249,115,22,0.4);
@@ -220,19 +236,39 @@ function injectStyles() {
     .ms-clips {
       background: #0f172a; border: 1px solid rgba(148,163,184,0.16); border-radius: 12px; padding: 14px;
     }
-    .ms-clip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-top: 10px; }
+    .ms-clip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin-top: 10px; }
     .ms-clip-card {
       background: #1e293b; border: 1px solid rgba(148,163,184,0.2); border-radius: 10px; overflow: hidden;
       display: flex; flex-direction: column;
     }
     .ms-clip-card video { width: 100%; aspect-ratio: 16/9; background: #020617; object-fit: cover; }
-    .ms-clip-meta { padding: 10px; font-size: 12px; display: flex; flex-direction: column; gap: 7px; }
+    .ms-clip-meta { padding: 9px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
     .ms-recipe-chip {
       padding: 5px 9px; border-radius: 999px; font-size: 11.5px; cursor: pointer;
       background: #1e293b; border: 1px solid rgba(148,163,184,0.25); color: #e2e8f0;
     }
     .ms-recipe-chip:hover { border-color: #f97316; color: #fb923c; }
-    @media (max-width: 960px) { .ms-body { grid-template-columns: 1fr; } }
+    .ms-layer-list { display: flex; flex-direction: column; gap: 6px; }
+    .ms-layer-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 7px 9px; border-radius: 9px; background: #1e293b;
+      border: 1.5px solid rgba(148,163,184,0.16); cursor: pointer; font-size: 12px;
+    }
+    .ms-layer-row.active { border-color: #f97316; background: rgba(249,115,22,0.15); }
+    .ms-layer-row.is-hidden { opacity: 0.48; }
+    .ms-layer-name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+    .ms-icon-btn {
+      border: none; background: rgba(15,23,42,0.7); color: #cbd5e1; border-radius: 6px;
+      padding: 3px 6px; cursor: pointer; font-size: 12px;
+    }
+    .ms-icon-btn:hover { background: #334155; color: #fff; }
+    .ms-icon-btn.del:hover { background: #ef4444; color: #fff; }
+    .ms-layer-box {
+      background: #020617; border: 1px solid rgba(249,115,22,0.35); border-radius: 10px;
+      padding: 10px; display: flex; flex-direction: column; gap: 8px;
+    }
+    @media (max-width: 1180px) { .ms-body { grid-template-columns: 320px 1fr; } .ms-layers-rail { grid-column: 1 / -1; border-left: none; border-top: 1px solid rgba(148,163,184,0.16); } }
+    @media (max-width: 820px) { .ms-body { grid-template-columns: 1fr; } }
   `;
   document.head.appendChild(style);
 }
@@ -253,6 +289,8 @@ function getCurrentConfig() {
     subtitle: msState.subtitle,
     items: msState.itemsText.split(/\r?\n/).map(s => s.trim()).filter(Boolean),
     customHtml: msState.customHtml,
+    layerState: msState.layerState,
+    extraLayers: msState.extraLayers,
   };
 }
 
@@ -268,7 +306,11 @@ function updatePreviewFrame() {
   iframe.style.height = `${H}px`;
   const scale = box.clientWidth / W;
   iframe.style.transform = `scale(${scale})`;
-  iframe.srcdoc = renderMotionGraphicHtml(cfg, { autoPlay: msState.playing });
+  iframe.srcdoc = renderMotionGraphicHtml(cfg, {
+    autoPlay: msState.playing,
+    interactive: true,
+    selectedLayerId: msState.selectedLayerId,
+  });
 }
 
 function scalePreviewOnly() {
@@ -277,6 +319,236 @@ function scalePreviewOnly() {
   if (!box || !iframe) return;
   const W = msState.aspectRatio === '9:16' ? 1080 : 1920;
   iframe.style.transform = `scale(${box.clientWidth / W})`;
+}
+
+function getLayerTransform(id) {
+  const st = msState.layerState[id] || {};
+  return {
+    x: Number(st.x || 0),
+    y: Number(st.y || 0),
+    scale: Number(st.scale || 1),
+    hidden: Boolean(st.hidden),
+  };
+}
+
+function setLayerTransform(id, patch, syncIframe = true) {
+  const cur = getLayerTransform(id);
+  const next = { ...cur, ...patch };
+  msState.layerState[id] = next;
+  if (syncIframe) {
+    postToPreview({ type: 'ms:apply-layer', id, ...next });
+  }
+  renderLayerRailOnly();
+}
+
+function renderLayerRailOnly() {
+  const rail = document.getElementById('msLayersRail');
+  if (!rail) return;
+
+  const layers = msState.discoveredLayers;
+  const selLayer = layers.find(l => l.id === msState.selectedLayerId);
+  const selTr = selLayer ? getLayerTransform(selLayer.id) : null;
+  const hiddenCount = layers.filter(l => getLayerTransform(l.id).hidden).length;
+
+  rail.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+      <strong style="font-size:14px;">🧩 เลเยอร์ (${layers.length})</strong>
+      <button id="msResetAllLayersBtn" class="ms-btn" style="padding:4px 8px; font-size:11px;" title="คืนค่าตำแหน่งและแสดงเลเยอร์ที่ลบทั้งหมด">↺ รีเซ็ตทั้งหมด</button>
+    </div>
+
+    <div style="background:#020617; border:1px solid rgba(148,163,184,0.2); border-radius:10px; padding:9px; display:flex; flex-direction:column; gap:6px;">
+      <span class="ms-label" style="margin:0;">➕ เพิ่มเลเยอร์ข้อความใหม่</span>
+      <input id="msNewLayerText" class="ms-input" placeholder="พิมพ์ข้อความ เช่น ปักหมุดเลย!" value="${esc(msState.newLayerText)}" />
+      <div style="display:flex; gap:6px;">
+        <select id="msNewLayerStyle" class="ms-select" style="flex:1; padding:5px 8px; font-size:12px;">
+          <option value="pill" ${msState.newLayerStyle === 'pill' ? 'selected' : ''}>ป้ายสีเด่น (Pill)</option>
+          <option value="title" ${msState.newLayerStyle === 'title' ? 'selected' : ''}>ตัวอักษรลอยใหญ่</option>
+          <option value="glass" ${msState.newLayerStyle === 'glass' ? 'selected' : ''}>การ์ดกระจก</option>
+        </select>
+        <button id="msAddLayerBtn" class="ms-btn primary" style="padding:5px 10px; font-size:12px;">เพิ่ม</button>
+      </div>
+    </div>
+
+    ${selLayer && selTr ? `
+      <div class="ms-layer-box">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <span style="font-size:12px; font-weight:700; color:#fdba74; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(selLayer.name)}</span>
+          <button id="msSelResetBtn" class="ms-icon-btn" title="รีเซ็ตตำแหน่งนี้">↺ 0,0</button>
+        </div>
+        <div>
+          <div style="display:flex; justify-content:space-between; font-size:11.5px; color:#cbd5e1;">
+            <span>ขนาด (Scale)</span>
+            <span id="msSelScaleVal">${Math.round(selTr.scale * 100)}%</span>
+          </div>
+          <input id="msSelScaleRange" type="range" min="0.4" max="2.2" step="0.05" value="${selTr.scale}" style="width:100%; accent-color:#f97316;" />
+        </div>
+        <div class="ms-row">
+          <div>
+            <label class="ms-label" style="font-size:11px;">ตำแหน่ง X (px)</label>
+            <input id="msSelXInput" class="ms-input" type="number" step="10" value="${Math.round(selTr.x)}" style="padding:5px 8px; font-size:12px;" />
+          </div>
+          <div>
+            <label class="ms-label" style="font-size:11px;">ตำแหน่ง Y (px)</label>
+            <input id="msSelYInput" class="ms-input" type="number" step="10" value="${Math.round(selTr.y)}" style="padding:5px 8px; font-size:12px;" />
+          </div>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button id="msSelToggleHideBtn" class="ms-btn" style="flex:1; padding:5px 8px; font-size:11.5px;">
+            ${selTr.hidden ? '👁 แสดงเลเยอร์นี้' : '🙈 ซ่อนไว้ก่อน'}
+          </button>
+          <button id="msSelDeleteBtn" class="ms-btn danger" style="padding:5px 10px; font-size:11.5px;">🗑 ลบ</button>
+        </div>
+      </div>
+    ` : `
+      <div style="font-size:11.5px; color:#94a3b8; background:rgba(30,41,59,0.5); padding:8px 10px; border-radius:8px;">
+        คลิกเลเยอร์ด้านล่าง หรือคลิกลากตัวหนังสือบนจอพรีวิวเพื่อปรับตำแหน่งและขนาด
+      </div>
+    `}
+
+    <div class="ms-layer-list">
+      ${layers.map(l => {
+        const tr = getLayerTransform(l.id);
+        const isSel = msState.selectedLayerId === l.id;
+        const moved = tr.x !== 0 || tr.y !== 0 || tr.scale !== 1;
+        return `
+          <div class="ms-layer-row ${isSel ? 'active' : ''} ${tr.hidden ? 'is-hidden' : ''}" data-layer-pick="${esc(l.id)}">
+            <div class="ms-layer-name" title="${esc(l.name)}">
+              ${esc(l.name)}
+              ${moved ? `<span style="color:#fb923c; font-size:10px; margin-left:4px;">(${Math.round(tr.x)},${Math.round(tr.y)})</span>` : ''}
+            </div>
+            <button type="button" class="ms-icon-btn" data-layer-eye="${esc(l.id)}" title="${tr.hidden ? 'แสดงเลเยอร์' : 'ซ่อนเลเยอร์'}">${tr.hidden ? '🙈' : '👁'}</button>
+            <button type="button" class="ms-icon-btn del" data-layer-del="${esc(l.id)}" title="ลบเลเยอร์นี้">🗑</button>
+          </div>
+        `;
+      }).join('')}
+    </div>
+
+    ${hiddenCount > 0 ? `
+      <div style="font-size:11.5px; color:#94a3b8; text-align:center;">
+        ซ่อน/ลบอยู่ ${hiddenCount} เลเยอร์ — กด 🙈 หรือ "↺ รีเซ็ตทั้งหมด" เพื่อกู้คืน
+      </div>
+    ` : ''}
+  `;
+
+  bindLayerRailEvents();
+}
+
+function bindLayerRailEvents() {
+  const rail = document.getElementById('msLayersRail');
+  if (!rail) return;
+
+  document.getElementById('msNewLayerText')?.addEventListener('input', (e) => {
+    msState.newLayerText = e.target.value;
+  });
+  document.getElementById('msNewLayerStyle')?.addEventListener('change', (e) => {
+    msState.newLayerStyle = e.target.value;
+  });
+  document.getElementById('msAddLayerBtn')?.addEventListener('click', () => {
+    const txt = (msState.newLayerText || '').trim();
+    if (!txt) return showMsToast('กรุณาพิมพ์ข้อความก่อนกดเพิ่มเลเยอร์ครับ');
+    const id = `extra_${Date.now().toString(36)}`;
+    msState.extraLayers.push({ id, text: txt, style: msState.newLayerStyle });
+    msState.selectedLayerId = id;
+    msState.newLayerText = '';
+    updatePreviewFrame();
+    renderLayerRailOnly();
+    showMsToast('เพิ่มเลเยอร์ข้อความใหม่แล้ว! ลากย้ายบนจอได้เลย');
+  });
+
+  document.getElementById('msResetAllLayersBtn')?.addEventListener('click', () => {
+    msState.layerState = {};
+    msState.selectedLayerId = '';
+    updatePreviewFrame();
+    showMsToast('รีเซ็ตตำแหน่งและกู้คืนเลเยอร์ทั้งหมดเรียบร้อย');
+  });
+
+  rail.querySelectorAll('[data-layer-pick]').forEach(row => {
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      const id = row.dataset.layerPick;
+      msState.selectedLayerId = id;
+      postToPreview({ type: 'ms:select-layer', id });
+      renderLayerRailOnly();
+    });
+  });
+
+  rail.querySelectorAll('[data-layer-eye]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.layerEye;
+      const cur = getLayerTransform(id);
+      setLayerTransform(id, { hidden: !cur.hidden }, true);
+    });
+  });
+
+  rail.querySelectorAll('[data-layer-del]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteLayerById(btn.dataset.layerDel);
+    });
+  });
+
+  document.getElementById('msSelScaleRange')?.addEventListener('input', (e) => {
+    const sc = Number(e.target.value || 1);
+    const lbl = document.getElementById('msSelScaleVal');
+    if (lbl) lbl.textContent = `${Math.round(sc * 100)}%`;
+    if (msState.selectedLayerId) {
+      const cur = getLayerTransform(msState.selectedLayerId);
+      msState.layerState[msState.selectedLayerId] = { ...cur, scale: sc };
+      postToPreview({ type: 'ms:apply-layer', id: msState.selectedLayerId, ...msState.layerState[msState.selectedLayerId] });
+    }
+  });
+
+  document.getElementById('msSelXInput')?.addEventListener('input', (e) => {
+    if (!msState.selectedLayerId) return;
+    const x = Number(e.target.value || 0);
+    const cur = getLayerTransform(msState.selectedLayerId);
+    msState.layerState[msState.selectedLayerId] = { ...cur, x };
+    postToPreview({ type: 'ms:apply-layer', id: msState.selectedLayerId, ...msState.layerState[msState.selectedLayerId] });
+  });
+
+  document.getElementById('msSelYInput')?.addEventListener('input', (e) => {
+    if (!msState.selectedLayerId) return;
+    const y = Number(e.target.value || 0);
+    const cur = getLayerTransform(msState.selectedLayerId);
+    msState.layerState[msState.selectedLayerId] = { ...cur, y };
+    postToPreview({ type: 'ms:apply-layer', id: msState.selectedLayerId, ...msState.layerState[msState.selectedLayerId] });
+  });
+
+  document.getElementById('msSelResetBtn')?.addEventListener('click', () => {
+    if (!msState.selectedLayerId) return;
+    setLayerTransform(msState.selectedLayerId, { x: 0, y: 0, scale: 1, hidden: false }, true);
+  });
+
+  document.getElementById('msSelToggleHideBtn')?.addEventListener('click', () => {
+    if (!msState.selectedLayerId) return;
+    const cur = getLayerTransform(msState.selectedLayerId);
+    setLayerTransform(msState.selectedLayerId, { hidden: !cur.hidden }, true);
+  });
+
+  document.getElementById('msSelDeleteBtn')?.addEventListener('click', () => {
+    if (!msState.selectedLayerId) return;
+    deleteLayerById(msState.selectedLayerId);
+  });
+}
+
+function deleteLayerById(id) {
+  const isExtra = msState.extraLayers.some(ex => ex.id === id);
+  if (isExtra) {
+    msState.extraLayers = msState.extraLayers.filter(ex => ex.id !== id);
+    delete msState.layerState[id];
+    if (msState.selectedLayerId === id) msState.selectedLayerId = '';
+    updatePreviewFrame();
+    showMsToast('ลบเลเยอร์ข้อความเสริมเรียบร้อย');
+  } else {
+    setLayerTransform(id, { hidden: true }, true);
+    if (msState.selectedLayerId === id) {
+      msState.selectedLayerId = '';
+      postToPreview({ type: 'ms:select-layer', id: '' });
+    }
+    renderLayerRailOnly();
+    showMsToast('ลบเลเยอร์ออกจากซีนแล้ว (กด 🙈 หรือ รีเซ็ตทั้งหมด เพื่อกู้คืนได้)');
+  }
 }
 
 async function loadScenesForEpisode(episodeId, preferredSceneId = '') {
@@ -385,7 +657,7 @@ function pollMotionJob(jobId, shouldAutoAttach = false) {
         clearInterval(msState.renderTimer);
         msState.renderTimer = null;
         await loadMotionData();
-        const newClipId = status.clip?.id || msState.clips[0]?.id;
+        const newClipId = status.item?.id || status.clip?.id || msState.clips[0]?.id;
         if (shouldAutoAttach && newClipId && msState.selectedAttachEp) {
           await attachClipAndJumpToEditor(newClipId);
         } else {
@@ -431,7 +703,7 @@ function renderModal() {
     <div class="ms-topbar">
       <div class="ms-brand">
         <span>✨ Motion Graphics Studio</span>
-        <span class="ms-pill">PRO · 30fps + Auto SFX + เชื่อมตัวตัดต่ออัตโนมัติ</span>
+        <span class="ms-pill">PRO · ลากย้ายเลเยอร์ + 30fps + Auto SFX</span>
       </div>
       <div style="display:flex; gap:8px; align-items:center;">
         <button id="msCloseBtn" class="ms-btn">✕ กลับไปหน้าตัดต่อ</button>
@@ -473,8 +745,8 @@ function renderModal() {
     <div class="ms-body">
       <aside class="ms-sidebar">
         <div class="ms-tabs">
-          <button class="ms-tab ${msState.tab === 'templates' ? 'active' : ''}" data-ms-tab="templates">🎨 คลังเทมเพลต (9)</button>
-          <button class="ms-tab ${msState.tab === 'prompt' ? 'active' : ''}" data-ms-tab="prompt">⚡ Prompt-to-Motion</button>
+          <button class="ms-tab ${msState.tab === 'templates' ? 'active' : ''}" data-ms-tab="templates">🎨 เทมเพลต (9)</button>
+          <button class="ms-tab ${msState.tab === 'prompt' ? 'active' : ''}" data-ms-tab="prompt">⚡ Prompt AI</button>
         </div>
 
         ${msState.tab === 'templates' ? `
@@ -488,7 +760,7 @@ function renderModal() {
                 </button>
               `).join('')}
             </div>
-            <div style="font-size:11.5px; color:#94a3b8; margin-top:6px;">${esc(curTpl.desc)}</div>
+            <div style="font-size:11px; color:#94a3b8; margin-top:5px;">${esc(curTpl.desc)}</div>
           </div>
 
           <div>
@@ -548,23 +820,23 @@ function renderModal() {
           <div>
             <label class="ms-label">สัดส่วน</label>
             <select id="msRatioSelect" class="ms-select">
-              <option value="16:9" ${msState.aspectRatio === '16:9' ? 'selected' : ''}>16:9 แนวนอน (YouTube)</option>
-              <option value="9:16" ${msState.aspectRatio === '9:16' ? 'selected' : ''}>9:16 แนวตั้ง (Reels/TikTok)</option>
+              <option value="16:9" ${msState.aspectRatio === '16:9' ? 'selected' : ''}>16:9 แนวนอน</option>
+              <option value="9:16" ${msState.aspectRatio === '9:16' ? 'selected' : ''}>9:16 แนวตั้ง</option>
             </select>
           </div>
           <div>
-            <label class="ms-label">ความยาว (วินาที)</label>
+            <label class="ms-label">ความยาว (วิ)</label>
             <input id="msDurInput" class="ms-input" type="number" min="2" max="15" step="0.5" value="${msState.duration}" />
           </div>
         </div>
 
         <div class="ms-check-row">
-          <label><input id="msSfxCheck" type="checkbox" ${msState.sfxEnabled ? 'checked' : ''} /> 🔊 ใส่เสียง SFX อัตโนมัติ (Whoosh/Pop)</label>
-          <label><input id="msTransCheck" type="checkbox" ${msState.transparent ? 'checked' : ''} /> 🏁 พื้นใส (Overlay วางทับคลิป)</label>
+          <label><input id="msSfxCheck" type="checkbox" ${msState.sfxEnabled ? 'checked' : ''} /> 🔊 เสียง SFX อัตโนมัติ</label>
+          <label><input id="msTransCheck" type="checkbox" ${msState.transparent ? 'checked' : ''} /> 🏁 พื้นใส (Overlay)</label>
         </div>
 
         <div style="display:flex; flex-direction:column; gap:8px; margin-top:4px;">
-          <button id="msRenderMp4Btn" class="ms-btn primary" style="width:100%; padding:10px 14px; font-size:14px;" ${isBusy ? 'disabled' : ''}>
+          <button id="msRenderMp4Btn" class="ms-btn primary" style="width:100%; padding:10px 12px; font-size:13.5px;" ${isBusy ? 'disabled' : ''}>
             ${esc(renderBtnLabel)}
           </button>
         </div>
@@ -572,6 +844,9 @@ function renderModal() {
 
       <section class="ms-main">
         <div class="ms-stage-wrap">
+          <div class="ms-stage-hint">
+            <span>🖱 <strong>คลิกลาก</strong> ฟอนต์หรือโมชั่นบนจอเพื่อย้ายตำแหน่งได้ทันที · กด <strong>Delete</strong> หรือปุ่ม <strong>🗑 ลบ</strong> เพื่อเอาชิ้นที่ไม่ต้องการออก</span>
+          </div>
           <div id="msStageBox" class="ms-stage-box ${msState.aspectRatio === '9:16' ? 'is-vert' : ''}">
             <iframe id="msPreviewIframe" class="ms-iframe" sandbox="allow-scripts"></iframe>
           </div>
@@ -597,7 +872,7 @@ function renderModal() {
           </div>
           ${msState.clips.length === 0 ? `
             <div style="padding:18px; text-align:center; color:#64748b; font-size:13px;">
-              ยังไม่มีคลิปโมชั่น — ปรับข้อความทางซ้ายแล้วกดปุ่มสีส้มด้านซ้ายล่างได้เลย
+              ยังไม่มีคลิปโมชั่น — จัดตำแหน่งเลเยอร์ให้ถูกใจแล้วกดปุ่มสีส้มด้านซ้ายล่างได้เลย
             </div>
           ` : `
             <div class="ms-clip-grid">
@@ -621,10 +896,13 @@ function renderModal() {
           `}
         </div>
       </section>
+
+      <aside id="msLayersRail" class="ms-layers-rail"></aside>
     </div>
   `;
 
   bindModalEvents();
+  renderLayerRailOnly();
   requestAnimationFrame(updatePreviewFrame);
 }
 
@@ -691,6 +969,8 @@ function bindModalEvents() {
       msState.subtitle = tpl.defaults.subtitle || '';
       msState.itemsText = (tpl.defaults.items || []).join('\n');
       msState.transparent = id === 'callout_lower_third';
+      msState.layerState = {};
+      msState.selectedLayerId = '';
       renderModal();
     });
   });
@@ -844,7 +1124,6 @@ function openMotionStudio(prefillFromScene = false) {
 }
 
 function mountEditorButtons() {
-  // 1. Topbar button (always available)
   if (!document.getElementById('openMotionStudioBtn')) {
     const groups = document.querySelectorAll('.topbar .topbar-group');
     const target = groups[groups.length - 1];
@@ -859,7 +1138,6 @@ function mountEditorButtons() {
     }
   }
 
-  // 2. Contextual button inside Studio Transport Bar ("ใส่โมชั่นในซีนนี้")
   const replayBtn = document.getElementById('replayMotionBtn');
   if (replayBtn && !document.getElementById('msSceneTransportBtn')) {
     const btn = document.createElement('button');
@@ -915,6 +1193,37 @@ function resumeEditorTargetIfNeeded() {
     }
   }, 200);
 }
+
+// Listen for interactive canvas layer events from preview iframe
+window.addEventListener('message', (e) => {
+  const msg = e.data || {};
+  if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith('ms:')) return;
+  if (msg.type === 'ms:layers-discovered' && Array.isArray(msg.layers)) {
+    msState.discoveredLayers = msg.layers;
+    renderLayerRailOnly();
+  } else if (msg.type === 'ms:layer-select') {
+    msState.selectedLayerId = msg.id || '';
+    renderLayerRailOnly();
+  } else if (msg.type === 'ms:layer-move' && msg.id) {
+    const cur = getLayerTransform(msg.id);
+    msState.layerState[msg.id] = {
+      ...cur,
+      x: Number(msg.x ?? cur.x),
+      y: Number(msg.y ?? cur.y),
+      scale: Number(msg.scale ?? cur.scale),
+    };
+    const xEl = document.getElementById('msSelXInput');
+    const yEl = document.getElementById('msSelYInput');
+    if (msState.selectedLayerId === msg.id && xEl && yEl) {
+      xEl.value = String(Math.round(msState.layerState[msg.id].x));
+      yEl.value = String(Math.round(msState.layerState[msg.id].y));
+    } else {
+      renderLayerRailOnly();
+    }
+  } else if (msg.type === 'ms:layer-delete' && msg.id) {
+    deleteLayerById(msg.id);
+  }
+});
 
 // Track which Episode the user opens from the Starter screen
 document.addEventListener('click', (e) => {
