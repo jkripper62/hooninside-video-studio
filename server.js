@@ -1067,7 +1067,7 @@ app.post('/api/ai-lab/condense-prompt', async (req, res) => {
     const cfg = getActiveProviderConfig();
     if (cfg.provider === 'gemini' && cfg.apiKey) {
       const instruction = `Rewrite and condense the following AI ${kind} generation prompt into a single tight, vivid English prompt under ${limit - 80} characters. Preserve ALL key visual elements, subjects, camera motion, lighting, looping rules, and constraints. Output ONLY the condensed prompt text with no markdown or explanation.\n\nORIGINAL PROMPT:\n${raw}`;
-      const models = Array.from(new Set([cfg.model || 'gemini-2.5-flash', 'gemini-2.5-flash', 'gemini-2.0-flash']));
+      const models = Array.from(new Set([cfg.model || 'gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-2.5-flash']));
       for (const m of models) {
         const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`, {
           method: 'POST',
