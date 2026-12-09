@@ -125,17 +125,19 @@ function injectProStyles() {
       background: #ef4444; color: #fff; font-size: 11px; font-weight: 700;
     }
     .pro-motion-dock {
-      margin-top: 10px; padding-top: 10px;
-      border-top: 1px dashed rgba(148, 163, 184, 0.28);
-      display: flex; flex-direction: column; gap: 8px;
+      margin-top: 2px; padding-top: 8px;
+      border-top: 1px dashed rgba(148, 163, 184, 0.45);
+      display: flex; flex-direction: column; gap: 6px;
+      flex-shrink: 0;
     }
     .pro-track-head {
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
       font-size: 12px;
     }
     .pro-track-lane {
-      position: relative; height: 34px; background: rgba(15, 23, 42, 0.65);
-      border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 8px; overflow: hidden;
+      position: relative; height: 36px; min-height: 36px; flex-shrink: 0;
+      background: #0f172a;
+      border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 8px; overflow: hidden;
     }
     .pro-track-bar {
       position: absolute; top: 3px; bottom: 3px; min-width: 48px;
@@ -548,7 +550,7 @@ function renderMotionTrackDock() {
 
     <div class="pro-track-lane">
       ${overlays.length === 0 ? `
-        <div style="height:100%; display:flex; align-items:center; justify-content:center; font-size:11.5px; color:#64748b;">
+        <div style="height:100%; display:flex; align-items:center; justify-content:center; font-size:11.5px; color:#cbd5e1;">
           ยังไม่มี Motion Overlay Layer — กด "✨ ใส่โมชั่นในซีนนี้" เพื่อเพิ่มเลเยอร์โมชั่นแยกต่างหาก (ลบและขยับได้อิสระ)
         </div>
       ` : overlays.map((ov) => {
