@@ -8,7 +8,7 @@ import {
 
 const msState = {
   open: false,
-  tab: 'templates',
+  tab: 'templates', // 'templates' | 'prompt'
   templateId: 'kinetic_title_slam',
   themeId: 'hooninside_gold',
   typoStyle: 'mask_slide',
@@ -29,8 +29,13 @@ const msState = {
   currentTime: 0,
   renderJob: null,
   renderTimer: null,
+  autoAttachAfterRender: true,
+  creatingDemo: false,
+  attachingClipId: '',
   clips: [],
   episodes: [],
+  episodeScenes: [], // scenes of selectedAttachEp
+  loadingScenes: false,
   selectedAttachEp: '',
   selectedAttachScene: '',
 };
@@ -52,7 +57,7 @@ function showMsToast(msg) {
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(window.__msToastTimer);
-  window.__msToastTimer = setTimeout(() => el.classList.add('hidden'), 3600);
+  window.__msToastTimer = setTimeout(() => el.classList.add('hidden'), 4200);
 }
 
 async function msApi(url, opts = {}) {
@@ -60,6 +65,38 @@ async function msApi(url, opts = {}) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
   return j;
+}
+
+function detectActiveEditorContext() {
+  const activeSceneEl = document.querySelector('.scene-item.active[data-scene-id]')
+    || document.querySelector('.tl-seg.active[data-scene-id]');
+  const activeSceneId = activeSceneEl?.dataset?.sceneId || '';
+  const activeSceneTitle = activeSceneEl?.querySelector('.scene-item-title')?.textContent?.trim() || '';
+  const epTitleInput = document.getElementById('epTitleInput');
+  const activeEpTitle = epTitleInput ? epTitleInput.value.trim() : '';
+  const lastEpId = sessionStorage.getItem('ms_last_ep_id') || '';
+  return {
+    inEditor: Boolean(epTitleInput || activeSceneEl),
+    activeEpId: lastEpId,
+    activeEpTitle,
+    activeSceneId,
+    activeSceneTitle,
+  };
+}
+
+function getSelectedSceneMeta() {
+  const idx = msState.episodeScenes.findIndex(s => s.id === msState.selectedAttachScene);
+  if (idx >= 0) {
+    const sc = msState.episodeScenes[idx];
+    const label = sc.sectionTag || sc.data?.title || sc.layout || `ซีน ${idx + 1}`;
+    return { idx, sc, shortLabel: `ซีน ${idx + 1}`, fullLabel: `ซีน ${idx + 1}: ${label}` };
+  }
+  if (msState.episodeScenes.length > 0) {
+    const sc = msState.episodeScenes[0];
+    const label = sc.sectionTag || sc.data?.title || sc.layout || 'ซีน 1';
+    return { idx: 0, sc, shortLabel: 'ซีน 1', fullLabel: `ซีน 1: ${label}` };
+  }
+  return { idx: -1, sc: null, shortLabel: 'ซีนที่เลือก', fullLabel: 'ยังไม่มีซีน' };
 }
 
 function injectStyles() {
@@ -72,6 +109,12 @@ function injectStyles() {
       color: #fff !important; border: none !important; font-weight: 700 !important;
       box-shadow: 0 4px 14px rgba(236, 72, 153, 0.35);
     }
+    .ms-scene-cta {
+      background: linear-gradient(135deg, #f97316 0%, #ec4899 100%) !important;
+      color: #fff !important; border: none !important; font-weight: 700 !important;
+      display: inline-flex; align-items: center; gap: 6px;
+      box-shadow: 0 3px 10px rgba(249, 115, 22, 0.3);
+    }
     .ms-overlay {
       position: fixed; inset: 0; z-index: 9990;
       background: #0b1120; color: #f8fafc;
@@ -80,14 +123,32 @@ function injectStyles() {
     }
     .ms-overlay.hidden { display: none; }
     .ms-topbar {
-      height: 58px; padding: 0 20px; background: #0f172a;
+      height: 56px; padding: 0 20px; background: #0f172a;
       border-bottom: 1px solid rgba(148,163,184,0.18);
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      flex-shrink: 0;
     }
     .ms-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
     .ms-pill {
       padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
       background: rgba(249,115,22,0.18); color: #fb923c; border: 1px solid rgba(249,115,22,0.4);
+    }
+    .ms-target-bar {
+      padding: 10px 20px; background: linear-gradient(90deg, rgba(249,115,22,0.14), rgba(99,102,241,0.12));
+      border-bottom: 1px solid rgba(249,115,22,0.32);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    .ms-target-group {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px;
+    }
+    .ms-target-label {
+      font-weight: 700; color: #fdba74; white-space: nowrap;
+    }
+    .ms-target-select {
+      background: #0f172a; color: #f8fafc; border: 1px solid rgba(251,146,60,0.45);
+      border-radius: 8px; padding: 6px 10px; font-size: 13px; font-family: inherit;
+      max-width: 280px;
     }
     .ms-body { flex: 1; display: grid; grid-template-columns: 390px 1fr; min-height: 0; }
     .ms-sidebar {
@@ -147,6 +208,7 @@ function injectStyles() {
       background: #1e293b; color: #f8fafc; font-size: 13px; font-weight: 600; cursor: pointer;
     }
     .ms-btn.primary { background: #f97316; border-color: #f97316; color: #fff; }
+    .ms-btn.success { background: #10b981; border-color: #10b981; color: #022c22; font-weight: 700; }
     .ms-btn.accent { background: #6366f1; border-color: #6366f1; color: #fff; }
     .ms-btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .ms-scrub { flex: 1; min-width: 140px; accent-color: #f97316; }
@@ -158,13 +220,13 @@ function injectStyles() {
     .ms-clips {
       background: #0f172a; border: 1px solid rgba(148,163,184,0.16); border-radius: 12px; padding: 14px;
     }
-    .ms-clip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-top: 10px; }
+    .ms-clip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-top: 10px; }
     .ms-clip-card {
       background: #1e293b; border: 1px solid rgba(148,163,184,0.2); border-radius: 10px; overflow: hidden;
       display: flex; flex-direction: column;
     }
     .ms-clip-card video { width: 100%; aspect-ratio: 16/9; background: #020617; object-fit: cover; }
-    .ms-clip-meta { padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+    .ms-clip-meta { padding: 10px; font-size: 12px; display: flex; flex-direction: column; gap: 7px; }
     .ms-recipe-chip {
       padding: 5px 9px; border-radius: 999px; font-size: 11.5px; cursor: pointer;
       background: #1e293b; border: 1px solid rgba(148,163,184,0.25); color: #e2e8f0;
@@ -217,7 +279,33 @@ function scalePreviewOnly() {
   iframe.style.transform = `scale(${box.clientWidth / W})`;
 }
 
-async function loadMotionData() {
+async function loadScenesForEpisode(episodeId, preferredSceneId = '') {
+  if (!episodeId) {
+    msState.episodeScenes = [];
+    msState.selectedAttachScene = '';
+    return;
+  }
+  msState.loadingScenes = true;
+  try {
+    const res = await msApi(`/api/episodes/${encodeURIComponent(episodeId)}`);
+    const scenes = res?.episode?.scenes || [];
+    msState.episodeScenes = scenes;
+    if (preferredSceneId && scenes.some(s => s.id === preferredSceneId)) {
+      msState.selectedAttachScene = preferredSceneId;
+    } else if (msState.selectedAttachScene && scenes.some(s => s.id === msState.selectedAttachScene)) {
+      // keep current selection
+    } else {
+      msState.selectedAttachScene = scenes[0]?.id || '';
+    }
+  } catch {
+    msState.episodeScenes = [];
+    msState.selectedAttachScene = '';
+  } finally {
+    msState.loadingScenes = false;
+  }
+}
+
+async function loadMotionData(preferredContext = null) {
   try {
     const [cat, eps] = await Promise.all([
       msApi('/api/motion/catalog'),
@@ -225,16 +313,69 @@ async function loadMotionData() {
     ]);
     msState.clips = cat.clips || [];
     msState.episodes = eps.episodes || [];
-    if (!msState.selectedAttachEp && msState.episodes.length) {
-      msState.selectedAttachEp = msState.episodes[0].id;
+
+    const ctx = preferredContext || detectActiveEditorContext();
+    let targetEpId = msState.selectedAttachEp;
+
+    if (ctx.inEditor) {
+      if (ctx.activeEpId && msState.episodes.some(e => e.id === ctx.activeEpId)) {
+        targetEpId = ctx.activeEpId;
+      } else if (ctx.activeEpTitle) {
+        const byTitle = msState.episodes.find(e => (e.title || '').trim() === ctx.activeEpTitle);
+        if (byTitle) targetEpId = byTitle.id;
+      }
     }
+    if (!targetEpId || !msState.episodes.some(e => e.id === targetEpId)) {
+      targetEpId = msState.episodes[0]?.id || '';
+    }
+    msState.selectedAttachEp = targetEpId;
+    await loadScenesForEpisode(targetEpId, ctx.inEditor ? ctx.activeSceneId : msState.selectedAttachScene);
     renderModal();
   } catch (err) {
     showMsToast(`โหลด Motion Studio ไม่สำเร็จ: ${err.message}`);
   }
 }
 
-function pollMotionJob(jobId) {
+async function attachClipAndJumpToEditor(clipId) {
+  if (!msState.selectedAttachEp) {
+    showMsToast('กรุณาเลือกตอน (Episode) หรือกดสร้างตอนทดลองก่อนครับ');
+    return false;
+  }
+  const sceneMeta = getSelectedSceneMeta();
+  const targetSceneId = msState.selectedAttachScene || sceneMeta.sc?.id || '';
+  msState.attachingClipId = clipId;
+  renderModal();
+  try {
+    const res = await msApi('/api/motion/attach-to-episode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clipId,
+        episodeId: msState.selectedAttachEp,
+        sceneId: targetSceneId || undefined,
+      }),
+    });
+    const finalSceneId = res.sceneId || targetSceneId;
+    sessionStorage.setItem('ms_last_ep_id', msState.selectedAttachEp);
+    sessionStorage.setItem('ms_reopen_target', JSON.stringify({
+      episodeId: msState.selectedAttachEp,
+      sceneId: finalSceneId,
+      ts: Date.now(),
+    }));
+    showMsToast(`✅ ใส่โมชั่นเข้า ${sceneMeta.shortLabel} แล้ว! กำลังเปิดหน้าตัดต่อ...`);
+    msState.open = false;
+    msState.attachingClipId = '';
+    setTimeout(() => window.location.reload(), 350);
+    return true;
+  } catch (err) {
+    msState.attachingClipId = '';
+    showMsToast(`แนบคลิปเข้าซีนไม่สำเร็จ: ${err.message}`);
+    renderModal();
+    return false;
+  }
+}
+
+function pollMotionJob(jobId, shouldAutoAttach = false) {
   clearInterval(msState.renderTimer);
   msState.renderTimer = setInterval(async () => {
     try {
@@ -243,8 +384,13 @@ function pollMotionJob(jobId) {
       if (status.state === 'done') {
         clearInterval(msState.renderTimer);
         msState.renderTimer = null;
-        showMsToast('เรนเดอร์โมชั่นกราฟิกสำเร็จแล้ว!');
         await loadMotionData();
+        const newClipId = status.clip?.id || msState.clips[0]?.id;
+        if (shouldAutoAttach && newClipId && msState.selectedAttachEp) {
+          await attachClipAndJumpToEditor(newClipId);
+        } else {
+          showMsToast('เรนเดอร์โมชั่นกราฟิกสำเร็จแล้ว! กดปุ่ม "➕ ใส่เข้าซีนที่เลือก" ได้เลย');
+        }
       } else if (status.state === 'error') {
         clearInterval(msState.renderTimer);
         msState.renderTimer = null;
@@ -257,7 +403,7 @@ function pollMotionJob(jobId) {
     } catch {
       // retry next tick
     }
-  }, 1800);
+  }, 1600);
 }
 
 function renderModal() {
@@ -272,16 +418,56 @@ function renderModal() {
 
   const isBusy = msState.renderJob && msState.renderJob.state === 'running';
   const curTpl = MOTION_TEMPLATES.find(t => t.id === msState.templateId) || MOTION_TEMPLATES[0];
+  const hasTarget = Boolean(msState.selectedAttachEp && msState.episodeScenes.length > 0);
+  const sceneMeta = getSelectedSceneMeta();
+
+  const renderBtnLabel = isBusy
+    ? '⏳ กำลังเรนเดอร์ 30fps...'
+    : (hasTarget && msState.autoAttachAfterRender
+      ? `🎬 เรนเดอร์ + ใส่เข้า "${sceneMeta.shortLabel}" ทันที`
+      : (msState.transparent ? '🎬 เรนเดอร์ Overlay พื้นใส (.webm)' : '🎬 เรนเดอร์ MP4 1080p 30fps + SFX'));
 
   modalRoot.innerHTML = `
     <div class="ms-topbar">
       <div class="ms-brand">
         <span>✨ Motion Graphics Studio</span>
-        <span class="ms-pill">PRO · 30fps + Auto SFX + Prompt-to-Motion</span>
+        <span class="ms-pill">PRO · 30fps + Auto SFX + เชื่อมตัวตัดต่ออัตโนมัติ</span>
       </div>
       <div style="display:flex; gap:8px; align-items:center;">
-        <button id="msCloseBtn" class="ms-btn">✕ ปิดหน้าต่าง</button>
+        <button id="msCloseBtn" class="ms-btn">✕ กลับไปหน้าตัดต่อ</button>
       </div>
+    </div>
+
+    <div class="ms-target-bar">
+      <div class="ms-target-group">
+        <span class="ms-target-label">🎯 ปลายทางในตัวตัดต่อ:</span>
+        ${msState.episodes.length ? `
+          <select id="msAttachEpSelect" class="ms-target-select" title="เลือกตอน (Episode)">
+            ${msState.episodes.map(ep => `<option value="${esc(ep.id)}" ${msState.selectedAttachEp === ep.id ? 'selected' : ''}>ตอน: ${esc(ep.title)}</option>`).join('')}
+          </select>
+          <select id="msAttachSceneSelect" class="ms-target-select" title="เลือกซีนที่จะใส่โมชั่นกราฟิก" ${msState.loadingScenes ? 'disabled' : ''}>
+            ${msState.loadingScenes
+              ? '<option>กำลังโหลดรายการซีน...</option>'
+              : (msState.episodeScenes.length
+                ? msState.episodeScenes.map((sc, i) => {
+                    const scName = sc.sectionTag || sc.data?.title || sc.layout || `ซีน ${i + 1}`;
+                    return `<option value="${esc(sc.id)}" ${msState.selectedAttachScene === sc.id ? 'selected' : ''}>ซีน ${i + 1}: ${esc(scName)}</option>`;
+                  }).join('')
+                : '<option value="">ตอนนี้ยังไม่มีซีน</option>')}
+          </select>
+        ` : `
+          <span style="color:#cbd5e1;">ยังไม่มีตอน (Episode) ในตัวตัดต่อ</span>
+          <button id="msCreateDemoEpBtn" class="ms-btn primary" style="padding:6px 12px; font-size:12.5px;" ${msState.creatingDemo ? 'disabled' : ''}>
+            ${msState.creatingDemo ? '⏳ กำลังสร้างตอนทดลอง...' : '➕ สร้างตอนทดลอง (Demo) ทันที'}
+          </button>
+        `}
+      </div>
+      ${hasTarget ? `
+        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; color:#e2e8f0; cursor:pointer;">
+          <input id="msAutoAttachCheck" type="checkbox" ${msState.autoAttachAfterRender ? 'checked' : ''} />
+          <span>⚡ เรนเดอร์เสร็จแล้วใส่เข้า <strong>${esc(sceneMeta.shortLabel)}</strong> และเปิดหน้าตัดต่อให้ทันที</span>
+        </label>
+      ` : ''}
     </div>
 
     <div class="ms-body">
@@ -378,8 +564,8 @@ function renderModal() {
         </div>
 
         <div style="display:flex; flex-direction:column; gap:8px; margin-top:4px;">
-          <button id="msRenderMp4Btn" class="ms-btn primary" style="width:100%;" ${isBusy ? 'disabled' : ''}>
-            ${isBusy ? '⏳ กำลังเรนเดอร์ 30fps...' : (msState.transparent ? '🎬 เรนเดอร์ Overlay พื้นใส (.webm Alpha)' : '🎬 เรนเดอร์ MP4 1080p 30fps + SFX')}
+          <button id="msRenderMp4Btn" class="ms-btn primary" style="width:100%; padding:10px 14px; font-size:14px;" ${isBusy ? 'disabled' : ''}>
+            ${esc(renderBtnLabel)}
           </button>
         </div>
       </aside>
@@ -405,18 +591,13 @@ function renderModal() {
         <div class="ms-clips">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <strong style="font-size:14px;">คลังคลิปโมชั่นที่เรนเดอร์ไว้ (${msState.clips.length})</strong>
-            ${msState.episodes.length ? `
-              <div style="display:flex; align-items:center; gap:6px; font-size:12px; color:#94a3b8;">
-                <span>แทรกเข้า Episode:</span>
-                <select id="msAttachEpSelect" class="ms-select" style="width:auto; padding:4px 8px;">
-                  ${msState.episodes.map(ep => `<option value="${esc(ep.id)}" ${msState.selectedAttachEp === ep.id ? 'selected' : ''}>${esc(ep.title)}</option>`).join('')}
-                </select>
-              </div>
-            ` : ''}
+            <span style="font-size:12px; color:#94a3b8;">
+              ${hasTarget ? `คลิก "➕ ใส่เข้า ${esc(sceneMeta.shortLabel)}" เพื่อส่งคลิปไปที่หน้าตัดต่อทันที` : 'สร้างหรือเลือกตอนด้านบน เพื่อส่งคลิปเข้าหน้าตัดต่อ'}
+            </span>
           </div>
           ${msState.clips.length === 0 ? `
             <div style="padding:18px; text-align:center; color:#64748b; font-size:13px;">
-              ยังไม่มีคลิปโมชั่น — ปรับข้อความทางซ้ายแล้วกด "เรนเดอร์ MP4 1080p 30fps + SFX" ได้เลย
+              ยังไม่มีคลิปโมชั่น — ปรับข้อความทางซ้ายแล้วกดปุ่มสีส้มด้านซ้ายล่างได้เลย
             </div>
           ` : `
             <div class="ms-clip-grid">
@@ -426,10 +607,12 @@ function renderModal() {
                   <div class="ms-clip-meta">
                     <div style="font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(c.title || c.templateId)}</div>
                     <div style="color:#94a3b8; font-size:11px;">${c.transparent ? 'WebM Alpha พื้นใส' : 'MP4 1080p'} · ${c.duration}s ${c.sfxEnabled ? '· 🔊 SFX' : ''}</div>
-                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                      <a class="ms-btn" style="padding:4px 8px; font-size:11px; text-decoration:none;" href="${esc(c.url)}" download="${esc(c.fileName)}">⬇ โหลด</a>
-                      ${!c.transparent && msState.episodes.length ? `<button class="ms-btn primary ms-attach-btn" data-clip-id="${esc(c.id)}" style="padding:4px 8px; font-size:11px;">➕ ใส่ซีนแรก</button>` : ''}
-                      <button class="ms-btn ms-del-clip" data-clip-id="${esc(c.id)}" style="padding:4px 8px; font-size:11px;">ลบ</button>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:2px;">
+                      <button class="ms-btn success ms-attach-btn" data-clip-id="${esc(c.id)}" style="padding:5px 10px; font-size:11.5px; flex:1;" ${!hasTarget || msState.attachingClipId === c.id ? 'disabled' : ''}>
+                        ${msState.attachingClipId === c.id ? '⏳ กำลังใส่...' : `➕ ใส่เข้า ${esc(sceneMeta.shortLabel)}`}
+                      </button>
+                      <a class="ms-btn" style="padding:5px 8px; font-size:11.5px; text-decoration:none;" href="${esc(c.url)}" download="${esc(c.fileName)}">⬇ โหลด</a>
+                      <button class="ms-btn ms-del-clip" data-clip-id="${esc(c.id)}" style="padding:5px 8px; font-size:11.5px;">ลบ</button>
                     </div>
                   </div>
                 </div>
@@ -449,6 +632,43 @@ function bindModalEvents() {
   document.getElementById('msCloseBtn')?.addEventListener('click', () => {
     msState.open = false;
     renderModal();
+  });
+
+  document.getElementById('msAttachEpSelect')?.addEventListener('change', async (e) => {
+    msState.selectedAttachEp = e.target.value;
+    msState.selectedAttachScene = '';
+    renderModal();
+    await loadScenesForEpisode(msState.selectedAttachEp);
+    renderModal();
+  });
+
+  document.getElementById('msAttachSceneSelect')?.addEventListener('change', (e) => {
+    msState.selectedAttachScene = e.target.value;
+    renderModal();
+  });
+
+  document.getElementById('msAutoAttachCheck')?.addEventListener('change', (e) => {
+    msState.autoAttachAfterRender = e.target.checked;
+    renderModal();
+  });
+
+  document.getElementById('msCreateDemoEpBtn')?.addEventListener('click', async () => {
+    msState.creatingDemo = true;
+    renderModal();
+    try {
+      const res = await msApi('/api/episodes/demo', { method: 'POST' });
+      const newEpId = res?.episode?.id || '';
+      msState.selectedAttachEp = newEpId;
+      msState.selectedAttachScene = '';
+      if (newEpId) sessionStorage.setItem('ms_last_ep_id', newEpId);
+      showMsToast('สร้างตอนทดลอง (Demo) เรียบร้อย! เลือกซีนแล้วใส่โมชั่นได้เลย');
+      await loadMotionData();
+    } catch (err) {
+      showMsToast(`สร้างตอนทดลองไม่สำเร็จ: ${err.message}`);
+    } finally {
+      msState.creatingDemo = false;
+      renderModal();
+    }
   });
 
   modalRoot.querySelectorAll('[data-ms-tab]').forEach(btn => {
@@ -510,7 +730,6 @@ function bindModalEvents() {
   document.getElementById('msDurInput')?.addEventListener('change', (e) => { msState.duration = Math.max(2, Math.min(15, Number(e.target.value) || 6)); renderModal(); });
   document.getElementById('msSfxCheck')?.addEventListener('change', (e) => { msState.sfxEnabled = e.target.checked; });
   document.getElementById('msTransCheck')?.addEventListener('change', (e) => { msState.transparent = e.target.checked; renderModal(); });
-  document.getElementById('msAttachEpSelect')?.addEventListener('change', (e) => { msState.selectedAttachEp = e.target.value; });
 
   document.getElementById('msPlayPauseBtn')?.addEventListener('click', () => {
     msState.playing = !msState.playing;
@@ -578,6 +797,7 @@ function bindModalEvents() {
     if (cfg.templateId === 'custom_prompt_motion' && !cfg.customHtml) {
       return showMsToast('กรุณากด "ให้ AI สร้างโมชั่นกราฟิก" ก่อนเรนเดอร์ครับ');
     }
+    const shouldAutoAttach = Boolean(msState.autoAttachAfterRender && msState.selectedAttachEp && msState.episodeScenes.length);
     msState.renderJob = { state: 'running', percent: 5, stepLabel: 'กำลังส่งคำสั่งเรนเดอร์ 30fps...' };
     renderModal();
     try {
@@ -586,7 +806,7 @@ function bindModalEvents() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cfg),
       });
-      pollMotionJob(res.jobId);
+      pollMotionJob(res.jobId, shouldAutoAttach);
     } catch (err) {
       msState.renderJob = { state: 'error', percent: 0, stepLabel: err.message };
       showMsToast(`เรนเดอร์ไม่สำเร็จ: ${err.message}`);
@@ -608,44 +828,105 @@ function bindModalEvents() {
 
   modalRoot.querySelectorAll('.ms-attach-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
-      if (!msState.selectedAttachEp) return showMsToast('ยังไม่มี Episode ให้แทรกคลิป');
-      try {
-        await msApi('/api/motion/attach-to-episode', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            clipId: btn.dataset.clipId,
-            episodeId: msState.selectedAttachEp,
-          }),
-        });
-        showMsToast('แนบคลิปโมชั่นเข้าซีนใน Episode เรียบร้อยแล้ว!');
-      } catch (err) {
-        showMsToast(`แนบคลิปไม่สำเร็จ: ${err.message}`);
-      }
+      await attachClipAndJumpToEditor(btn.dataset.clipId);
     });
   });
 }
 
-function mountTopbarButton() {
-  if (document.getElementById('openMotionStudioBtn')) return;
-  const groups = document.querySelectorAll('.topbar .topbar-group');
-  const target = groups[groups.length - 1];
-  if (!target) return;
-  const btn = document.createElement('button');
-  btn.id = 'openMotionStudioBtn';
-  btn.className = 'btn ms-launch-btn';
-  btn.type = 'button';
-  btn.innerHTML = '<span>✨ Motion Studio</span>';
-  btn.addEventListener('click', () => {
-    msState.open = true;
-    loadMotionData();
-    renderModal();
-  });
-  target.prepend(btn);
+function openMotionStudio(prefillFromScene = false) {
+  const ctx = detectActiveEditorContext();
+  if (prefillFromScene && ctx.activeSceneTitle && ctx.activeSceneTitle.length > 1) {
+    msState.title = ctx.activeSceneTitle;
+  }
+  msState.open = true;
+  renderModal();
+  loadMotionData(ctx);
 }
 
+function mountEditorButtons() {
+  // 1. Topbar button (always available)
+  if (!document.getElementById('openMotionStudioBtn')) {
+    const groups = document.querySelectorAll('.topbar .topbar-group');
+    const target = groups[groups.length - 1];
+    if (target) {
+      const btn = document.createElement('button');
+      btn.id = 'openMotionStudioBtn';
+      btn.className = 'btn ms-launch-btn';
+      btn.type = 'button';
+      btn.innerHTML = '<span>✨ Motion Studio</span>';
+      btn.addEventListener('click', () => openMotionStudio(false));
+      target.prepend(btn);
+    }
+  }
+
+  // 2. Contextual button inside Studio Transport Bar ("ใส่โมชั่นในซีนนี้")
+  const replayBtn = document.getElementById('replayMotionBtn');
+  if (replayBtn && !document.getElementById('msSceneTransportBtn')) {
+    const btn = document.createElement('button');
+    btn.id = 'msSceneTransportBtn';
+    btn.className = 'btn btn-sm ms-scene-cta';
+    btn.type = 'button';
+    btn.title = 'เปิด Motion Studio เพื่อสร้างและใส่โมชั่นกราฟิกเข้าซีนที่กำลังเลือกอยู่ทันที';
+    btn.innerHTML = '<span>✨ ใส่โมชั่นในซีนนี้</span>';
+    btn.addEventListener('click', () => openMotionStudio(true));
+    replayBtn.parentElement?.insertBefore(btn, replayBtn);
+  }
+}
+
+function resumeEditorTargetIfNeeded() {
+  const raw = sessionStorage.getItem('ms_reopen_target');
+  if (!raw) return;
+  let target = null;
+  try { target = JSON.parse(raw); } catch { sessionStorage.removeItem('ms_reopen_target'); return; }
+  if (!target?.episodeId || (Date.now() - (target.ts || 0)) > 15000) {
+    sessionStorage.removeItem('ms_reopen_target');
+    return;
+  }
+
+  let openedEp = false;
+  let tries = 0;
+  const timer = setInterval(() => {
+    tries += 1;
+    if (tries > 40) {
+      clearInterval(timer);
+      sessionStorage.removeItem('ms_reopen_target');
+      return;
+    }
+    if (!openedEp) {
+      const epBtn = document.querySelector(`.open-ep-btn[data-ep-id="${CSS.escape(target.episodeId)}"]`);
+      if (epBtn) {
+        openedEp = true;
+        epBtn.click();
+      }
+      return;
+    }
+    if (target.sceneId) {
+      const scBtn = document.querySelector(`.scene-item[data-scene-id="${CSS.escape(target.sceneId)}"]`);
+      if (scBtn) {
+        scBtn.click();
+        clearInterval(timer);
+        sessionStorage.removeItem('ms_reopen_target');
+        showMsToast('✅ ใส่โมชั่นกราฟิกเข้าซีนเรียบร้อย! กดปุ่ม "เล่น" เพื่อดูพรีวิวได้เลย');
+      }
+    } else if (document.getElementById('epTitleInput')) {
+      clearInterval(timer);
+      sessionStorage.removeItem('ms_reopen_target');
+      showMsToast('✅ ใส่โมชั่นกราฟิกเข้าซีนเรียบร้อย!');
+    }
+  }, 200);
+}
+
+// Track which Episode the user opens from the Starter screen
+document.addEventListener('click', (e) => {
+  const epBtn = e.target?.closest?.('.open-ep-btn[data-ep-id]');
+  if (epBtn?.dataset?.epId) {
+    sessionStorage.setItem('ms_last_ep_id', epBtn.dataset.epId);
+  }
+}, true);
+
 injectStyles();
-mountTopbarButton();
-const observer = new MutationObserver(() => mountTopbarButton());
+mountEditorButtons();
+resumeEditorTargetIfNeeded();
+const observer = new MutationObserver(() => mountEditorButtons());
 observer.observe(document.getElementById('app') || document.body, { childList: true, subtree: true });
 window.addEventListener('resize', scalePreviewOnly);
