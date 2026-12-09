@@ -359,6 +359,59 @@ function injectWorkspaceStyles() {
       display: none !important;
     }
 
+
+    /* ===== MM:SS Scene Time Inputs ===== */
+    .ws-mmss-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .ws-mmss-wrap {
+      position: relative;
+      flex: 1 1 0;
+      min-width: 0;
+    }
+    .ws-mmss-box {
+      width: 100%;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong, #CBD5E1);
+      background: #FFFFFF;
+      padding: 6px 22px 6px 8px;
+      font-size: 13px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink-primary, #0F172A);
+      outline: none;
+    }
+    .ws-mmss-box:focus {
+      border-color: var(--accent, #EA580C);
+      box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.14);
+    }
+    .ws-mmss-unit {
+      position: absolute;
+      right: 7px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--ink-muted, #64748B);
+      pointer-events: none;
+    }
+    .ws-mmss-colon {
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--ink-secondary, #475569);
+      flex-shrink: 0;
+    }
+    .ws-mmss-dur {
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--ink-muted, #64748B);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
     /* Drag overlay shield so iframes never swallow pointer events while resizing */
     body.ws-resizing-active iframe {
       pointer-events: none !important;
@@ -816,12 +869,137 @@ function attachPreviewResizeObserver() {
   previewResizeObserver.observe(wrap);
 }
 
+
+// 6. Convert raw seconds inputs (#scStartInput, #scEndInput) to intuitive นาที : วินาที (MM:SS)
+function splitMinSec(totalSec) {
+  const s = Math.max(0, Number(totalSec) || 0);
+  let m = Math.floor(s / 60);
+  let rem = +(s - m * 60).toFixed(1);
+  if (rem >= 60) {
+    m += 1;
+    rem = 0;
+  }
+  return { m, rem };
+}
+
+function fmtMinSecText(totalSec) {
+  const { m, rem } = splitMinSec(totalSec);
+  const remStr = Number.isInteger(rem) ? String(rem).padStart(2, '0') : rem.toFixed(1).padStart(4, '0');
+  return `${String(m).padStart(2, '0')}:${remStr}`;
+}
+
+function enhanceSceneTimeInputs() {
+  const startRaw = document.getElementById('scStartInput');
+  const endRaw = document.getElementById('scEndInput');
+  if (!startRaw || !endRaw) return;
+
+  const setupPair = (rawInput, labelText) => {
+    const col = rawInput.parentElement;
+    if (!col) return;
+    const labelEl = col.querySelector('.field-label');
+    if (labelEl && labelEl.textContent !== labelText) {
+      labelEl.textContent = labelText;
+    }
+
+    if (rawInput.dataset.wsMmssReady === '1') {
+      // Sync displayed values if raw input changed externally
+      const group = col.querySelector('.ws-mmss-group');
+      if (group && document.activeElement !== group.querySelector('.ws-mmss-min') && document.activeElement !== group.querySelector('.ws-mmss-sec')) {
+        const { m, rem } = splitMinSec(rawInput.value);
+        group.querySelector('.ws-mmss-min').value = m;
+        group.querySelector('.ws-mmss-sec').value = rem;
+      }
+      return;
+    }
+
+    rawInput.dataset.wsMmssReady = '1';
+    rawInput.style.display = 'none';
+
+    const { m, rem } = splitMinSec(rawInput.value);
+    const group = document.createElement('div');
+    group.className = 'ws-mmss-group';
+    group.innerHTML = `
+      <div class="ws-mmss-wrap">
+        <input type="number" min="0" step="1" class="ws-mmss-box ws-mmss-min" value="${m}" aria-label="${labelText} นาที" />
+        <span class="ws-mmss-unit">น.</span>
+      </div>
+      <span class="ws-mmss-colon">:</span>
+      <div class="ws-mmss-wrap">
+        <input type="number" min="-0.5" max="60" step="0.5" class="ws-mmss-box ws-mmss-sec" value="${rem}" aria-label="${labelText} วินาที" />
+        <span class="ws-mmss-unit">วิ</span>
+      </div>
+    `;
+    col.appendChild(group);
+
+    const minInp = group.querySelector('.ws-mmss-min');
+    const secInp = group.querySelector('.ws-mmss-sec');
+
+    const commit = () => {
+      let mins = Math.max(0, Math.floor(Number(minInp.value) || 0));
+      let secs = Number(secInp.value);
+      if (!Number.isFinite(secs)) secs = 0;
+
+      // Carry / borrow between seconds and minutes cleanly
+      if (secs >= 60) {
+        mins += Math.floor(secs / 60);
+        secs = +(secs % 60).toFixed(1);
+      } else if (secs < 0) {
+        if (mins > 0) {
+          mins -= 1;
+          secs = +(60 + secs).toFixed(1);
+        } else {
+          secs = 0;
+        }
+      } else {
+        secs = +secs.toFixed(1);
+      }
+
+      minInp.value = mins;
+      secInp.value = secs;
+      const total = +(mins * 60 + secs).toFixed(1);
+      rawInput.value = String(total);
+      rawInput.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    minInp.addEventListener('change', commit);
+    secInp.addEventListener('change', commit);
+    [minInp, secInp].forEach(inp => {
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+          inp.blur();
+        }
+      });
+    });
+  };
+
+  setupPair(startRaw, 'เริ่ม (นาที : วินาที)');
+  setupPair(endRaw, 'จบ (นาที : วินาที)');
+
+  // Show scene duration summary right under the two-col grid
+  const twoCol = startRaw.closest('.two-col');
+  if (twoCol) {
+    let durEl = twoCol.nextElementSibling;
+    if (!durEl || !durEl.classList.contains('ws-mmss-dur')) {
+      durEl = document.createElement('div');
+      durEl.className = 'ws-mmss-dur tabular';
+      twoCol.insertAdjacentElement('afterend', durEl);
+    }
+    const s = Number(startRaw.value) || 0;
+    const e = Number(endRaw.value) || 0;
+    const dur = Math.max(0, +(e - s).toFixed(1));
+    durEl.innerHTML = `<span>ช่วงเวลา: ${fmtMinSecText(s)} – ${fmtMinSecText(e)}</span><span>ความยาวซีน: <b>${dur} วิ</b></span>`;
+  }
+}
+
 function syncWorkspaceLayout() {
   mountResizersAndToolbar();
   if (document.querySelector('.studio-grid')) {
     applyLayoutToDom();
     enhanceRightInspectorCards();
     attachPreviewResizeObserver();
+    enhanceSceneTimeInputs();
   }
 }
 
